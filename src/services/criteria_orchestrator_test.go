@@ -179,6 +179,39 @@ func TestAcceptedTestsContinueNumberingFromEarlierSessions(t *testing.T) {
 	}
 }
 
+func TestAcceptedTestStartsOnItsOwnLineWhenCriteriaLacksFinalNewline(t *testing.T) {
+	earlier := "# Acceptance Criteria\n\n## Test 1\n\n```gherkin\nFeature: earlier\n```"
+	fs := newFakeFileStore()
+	fs.Write("CRITERIA.md", earlier)
+	prompter := &fakePrompter{answers: []string{"a journey", "e"}}
+	o := newCriteriaOrchestrator(draftingRunner(fs), fs, prompter)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaReady {
+		t.Fatalf("expected ready criteria, got %v", outcome)
+	}
+	expected := earlier + "\n\n## Test 2\n\n```gherkin\nFeature: journey 1\n```\n\n"
+	if fs.data["CRITERIA.md"] != expected {
+		t.Fatalf("expected CRITERIA.md:\n%q\ngot:\n%q", expected, fs.data["CRITERIA.md"])
+	}
+}
+
+func TestAcceptedTestIsSeparatedByABlankLineWhenCriteriaEndsWithOneNewline(t *testing.T) {
+	earlier := "# Acceptance Criteria\n\n## Test 1\n\n```gherkin\nFeature: earlier\n```\n"
+	fs := newFakeFileStore()
+	fs.Write("CRITERIA.md", earlier)
+	prompter := &fakePrompter{answers: []string{"a journey", "e"}}
+	o := newCriteriaOrchestrator(draftingRunner(fs), fs, prompter)
+
+	o.Run(context.Background())
+
+	expected := earlier + "\n## Test 2\n\n```gherkin\nFeature: journey 1\n```\n\n"
+	if fs.data["CRITERIA.md"] != expected {
+		t.Fatalf("expected CRITERIA.md:\n%q\ngot:\n%q", expected, fs.data["CRITERIA.md"])
+	}
+}
+
 func TestSessionStallsWhenTheToolWritesNoDraft(t *testing.T) {
 	fs := newFakeFileStore()
 	prompter := &fakePrompter{answers: []string{"a journey"}}

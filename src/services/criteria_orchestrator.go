@@ -246,6 +246,7 @@ func (o *CriteriaOrchestrator) acceptDraft(draft string) (models.Outcome, bool) 
 		existing = content
 	}
 	var entry strings.Builder
+	entry.WriteString(criteriaSeparator(existing))
 	if strings.TrimSpace(existing) == "" {
 		entry.WriteString(criteriaHeader)
 	}
@@ -258,6 +259,19 @@ func (o *CriteriaOrchestrator) acceptDraft(draft string) (models.Outcome, bool) 
 	o.accepted++
 	o.files.Remove(o.cfg.DraftFile)
 	return models.OutcomeCriteriaReady, false
+}
+
+// criteriaSeparator returns the newlines needed so an appended test heading
+// starts after a blank line, whatever the existing content's ending.
+func criteriaSeparator(existing string) string {
+	if strings.TrimSpace(existing) == "" {
+		return ""
+	}
+	trailing := len(existing) - len(strings.TrimRight(existing, "\n"))
+	if trailing >= 2 {
+		return ""
+	}
+	return strings.Repeat("\n", 2-trailing)
 }
 
 // finish ends the session normally: with accepted tests the criteria file is
