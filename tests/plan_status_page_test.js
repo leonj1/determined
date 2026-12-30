@@ -293,6 +293,31 @@ test("the Plan tab has links to each plan section", () => {
   assert.equal(browser.registry.get("plan-sections").hidden, false);
 });
 
+test("plan section links stay distinct when a heading ends in a number", () => {
+  const cases = [
+    {
+      plan: "## Overview\n\n## Overview\n\n## Overview 2",
+      ids: ["plan--overview", "plan--overview-2", "plan--overview-2-2"],
+    },
+    {
+      plan: "## Overview 2\n\n## Overview\n\n## Overview",
+      ids: ["plan--overview-2", "plan--overview", "plan--overview-3"],
+    },
+  ];
+  for (const { plan, ids } of cases) {
+    const browser = createPageEnvironment();
+    browser.run("renderPlan(" + JSON.stringify(plan) + ")");
+    const links = collectDescendants(browser.registry.get("plan-section-list"))
+      .filter((node) => node.tagName === "A");
+    assert.deepEqual(links.map((link) => link.href),
+      ids.map((id) => "/plan#" + id), plan);
+    const targets = links.map((link) => browser.registry.get(link.href.split("#")[1]));
+    assert(targets.every((target) => target), plan);
+    assert.equal(new Set(targets).size, ids.length,
+      plan + " must map every sidebar link to its own heading");
+  }
+});
+
 test("a plan section link opens and scrolls to its section", () => {
   const browser = createPageEnvironment({ pathname: "/goal", hash: "" });
   browser.run(`renderPlan("## User flow\\n\\nDetails.")`);
