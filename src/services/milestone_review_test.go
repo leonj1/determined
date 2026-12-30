@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -41,6 +42,14 @@ func (f *reviewFileStore) Remove(path string) error          { delete(f.data, pa
 type reviewRunner struct{}
 
 func (reviewRunner) Run(context.Context, models.Invocation, io.Writer) error { return nil }
+
+type countingRunner struct{ calls int }
+
+func (r *countingRunner) Run(_ context.Context, _ models.Invocation, out io.Writer) error {
+	r.calls++
+	_, err := io.WriteString(out, "VERDICT: PASS\nRATIONALE: scripted\n")
+	return err
+}
 
 type reviewClock struct{}
 
@@ -110,6 +119,44 @@ func TestDivergenceReadFailureStopsInnerLoop(t *testing.T) {
 	o := NewOrchestrator(reviewRunner{}, files, reviewClock{}, reviewLogs{}, io.Discard, cfg)
 	if got := o.Run(context.Background()); got != models.OutcomeDroidFailed {
 		t.Fatalf("expected read failure to abort, got %v", got)
+	}
+}
+
+func TestMilestoneWithMissingPrerequisiteIsRejectedBeforeRunning(t *testing.T) {
+	files := &reviewFileStore{data: map[string]string{
+		"MILESTONES.md": "## Milestone 2: Export the invoice\nGoal: Export the test invoice\nWorking state: The invoice can be exported\nDepends on: 1\n",
+	}, readError: map[string]error{}}
+	var terminal bytes.Buffer
+	runner := &countingRunner{}
+	cfg := models.Config{
+		MilestonesFile:     "MILESTONES.md",
+		MilestoneStateFile: ".determined/milestones.json",
+		PlanFile:           "PLAN.md",
+		StepsFile:          "STEPS.md",
+		StopFile:           "STOP.md",
+		GitCheckpoint:      true,
+	}
+	o := NewMilestoneOrchestrator(runner, files, reviewClock{}, reviewLogs{}, &terminal, cfg, func(models.Config) *Orchestrator {
+		t.Fatal("inner orchestrator must not run for a plan with a missing prerequisite")
+		return nil
+	}, nil)
+
+	outcome := o.Run(context.Background())
+
+	if outcome == models.OutcomeStopped {
+		t.Fatalf("expected the invalid plan to be rejected, got %v", outcome)
+	}
+	if runner.calls != 0 {
+		t.Fatalf("expected no runner calls before prerequisite validation, got %d", runner.calls)
+	}
+	if !strings.Contains(terminal.String(), "missing milestone 1") {
+		t.Fatalf("expected the error to name missing milestone 1, got %q", terminal.String())
+	}
+	if files.Exists(".determined/milestones.json") {
+		t.Fatal("expected no checkpoint saved for a plan with a missing prerequisite")
+	}
+	if files.Exists("STOP.md") {
+		t.Fatal("expected no STOP.md written for a rejected plan")
 	}
 }
 
