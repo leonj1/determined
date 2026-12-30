@@ -1205,9 +1205,18 @@
       panel.classList.toggle("active", panel.id === "panel-" + name);
     }
   }
+  function currentTestsTab() {
+    for (const button of document.querySelectorAll("#tests-tabs button")) {
+      if (button.classList.contains("active")) return button.dataset.testsTab;
+    }
+    return "journey";
+  }
+  function tabHref(name) {
+    return name === "tests" ? "/tests/" + currentTestsTab() : "/" + name;
+  }
   for (const button of document.querySelectorAll("#tabs button")) {
     button.addEventListener("click", () => {
-      history.pushState(null, "", "/" + button.dataset.tab);
+      history.pushState(null, "", tabHref(button.dataset.tab));
       selectTab(button.dataset.tab);
     });
   }
