@@ -138,7 +138,8 @@ func TestRefinementIssuesTreatsNoneAsDone(t *testing.T) {
 		{"prose with no list", "All steps look good to me.", nil},
 		{"empty", "", nil},
 		{"blocking findings", "1. BLOCKING: Build the whole backend\n2. BLOCKING: Build the whole frontend", []string{"Build the whole backend", "Build the whole frontend"}},
-		{"nonblocking notes ignored", "- NONE\n- Build everything", nil},
+		{"review bullet finding", "- Specify the expected totals for two currencies.", []string{"Specify the expected totals for two currencies."}},
+		{"none item does not hide later finding", "- NONE\n- Build everything", []string{"Build everything"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

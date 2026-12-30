@@ -72,20 +72,28 @@ func ParseQuestions(content string) []string {
 	return questions
 }
 
-// RefinementIssues interprets the plan assessor's findings. An empty list, or
-// a lone "NONE" sentinel, means the plan passed its quality gate.
+// RefinementIssues interprets the plan assessor's findings. Findings are
+// markdown list items: both the plain bullets requested by plan review and
+// the `BLOCKING:`-prefixed items requested by plan assessment are accepted,
+// with the optional prefix stripped. An empty list, or a lone "NONE"
+// sentinel, means the plan passed its quality gate.
 func RefinementIssues(content string) []string {
 	items := ParseQuestions(content)
 	if len(items) == 1 && strings.EqualFold(items[0], "NONE") {
 		return nil
 	}
-	var blocking []string
+	var issues []string
 	for _, item := range items {
+		finding := item
 		if hasFoldPrefix(item, "BLOCKING:") {
-			blocking = append(blocking, strings.TrimSpace(item[len("BLOCKING:"):]))
+			finding = strings.TrimSpace(item[len("BLOCKING:"):])
 		}
+		if finding == "" || strings.EqualFold(finding, "NONE") {
+			continue
+		}
+		issues = append(issues, finding)
 	}
-	return blocking
+	return issues
 }
 
 // listItem returns the text of a markdown list item, stripped of its marker,
