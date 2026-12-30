@@ -117,6 +117,22 @@ func AllStepsComplete(steps []Step) bool {
 // traversal mirrors ParseSteps' state machine so fenced code inside a step
 // never miscounts the checkboxes.
 func SkipStep(content string, index int) (string, bool) {
+	return setStepCheckbox(content, index, true)
+}
+
+// uncheckStepContent returns content with the index-th checkbox step (in
+// ParseSteps order) marked unchecked, reporting whether that step existed
+// checked. It shares SkipStep's ParseSteps-aligned traversal, so both [x] and
+// [X] count as completed and checkbox lines inside fenced examples are ignored.
+func uncheckStepContent(content string, index int) (string, bool) {
+	return setStepCheckbox(content, index, false)
+}
+
+// setStepCheckbox rewrites the index-th parsed step's checkbox to completed or
+// unchecked, reporting whether a change was made. Its traversal mirrors
+// ParseSteps: fenced code inside a step is part of that step and never counts
+// as a checkbox item, while blank or unindented prose lines end the item.
+func setStepCheckbox(content string, index int, completed bool) (string, bool) {
 	lines := strings.Split(content, "\n")
 	count := -1
 	inFence := false
@@ -127,10 +143,14 @@ func SkipStep(content string, index int) (string, bool) {
 				count++
 				inItem = true
 				if count == index {
-					if step.Completed {
+					if step.Completed == completed {
 						return content, false
 					}
-					lines[i] = strings.Replace(line, "[ ]", "[x]", 1)
+					if completed {
+						lines[i] = strings.Replace(line, "[ ]", "[x]", 1)
+					} else {
+						lines[i] = uncheckCheckboxLine(line)
+					}
 					return strings.Join(lines, "\n"), true
 				}
 				continue
@@ -156,6 +176,16 @@ func SkipStep(content string, index int) (string, bool) {
 		}
 	}
 	return content, false
+}
+
+// uncheckCheckboxLine clears a completed checkbox marker, accepting both
+// lowercase [x] and uppercase [X] as ParseSteps does.
+func uncheckCheckboxLine(line string) string {
+	i := strings.IndexByte(line, '[')
+	if i < 0 || i+2 >= len(line) || line[i+2] != ']' || (line[i+1] != 'x' && line[i+1] != 'X') {
+		return line
+	}
+	return line[:i+1] + " " + line[i+2:]
 }
 
 // indexedStep pairs a step with its current index in the parsed list, for
