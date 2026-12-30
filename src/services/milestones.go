@@ -99,7 +99,16 @@ func parseMilestone(block string) (Milestone, error) {
 		return Milestone{}, fmt.Errorf("invalid milestone number %q: %w", match[1], err)
 	}
 	m := Milestone{Number: n, Name: match[2]}
+	fenced := false
 	for _, line := range lines[1:] {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
 		value := func(prefix string) string { return strings.TrimSpace(strings.TrimPrefix(line, prefix)) }
 		switch {
 		case strings.HasPrefix(line, "Goal:"):
