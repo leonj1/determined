@@ -31,6 +31,7 @@ const (
 	webSocketProtocol    = 1002
 	webSocketUnsupported = 1003
 	webSocketTooLarge    = 1009
+	webSocketCloseGrace  = 100 * time.Millisecond
 )
 
 // WebSocketCloseError describes a protocol close received or emitted while
@@ -317,6 +318,10 @@ func (c *WebSocketConn) WriteText(payload []byte) error {
 func (c *WebSocketConn) writeFrame(opcode byte, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	return c.writeFrameLocked(opcode, payload)
+}
+
+func (c *WebSocketConn) writeFrameLocked(opcode byte, payload []byte) error {
 	header := []byte{0x80 | opcode}
 	length := len(payload)
 	switch {
@@ -376,12 +381,18 @@ func (c *WebSocketConn) SetWriteDeadline(deadline time.Time) error {
 	return c.conn.SetWriteDeadline(deadline)
 }
 
-// Close performs a normal close handshake and closes the network connection.
+// Close attempts a bounded normal close handshake and closes the network
+// connection. It never waits behind an in-flight write; closing the socket
+// interrupts that write so cleanup cannot hang on a stalled peer.
 func (c *WebSocketConn) Close() error {
 	var result error
 	c.closeOnce.Do(func() {
-		payload := []byte{byte(webSocketNormal >> 8), byte(webSocketNormal & 0xff)}
-		c.writeFrame(webSocketClose, payload) //nolint:errcheck
+		if c.writeMu.TryLock() {
+			defer c.writeMu.Unlock()
+			c.conn.SetWriteDeadline(time.Now().Add(webSocketCloseGrace)) //nolint:errcheck
+			payload := []byte{byte(webSocketNormal >> 8), byte(webSocketNormal & 0xff)}
+			c.writeFrameLocked(webSocketClose, payload) //nolint:errcheck
+		}
 		result = c.conn.Close()
 	})
 	return result
