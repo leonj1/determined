@@ -667,7 +667,9 @@ func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestr
 			return outcome
 		}
 		fmt.Fprintf(os.Stdout, "determined: plan ready — executing now; status page streaming at %s\n", server.URL())
-		hold := completedStatusPageHolder(server.URL(), os.Stdout, os.Stdin)
+		explain := func(ctx context.Context) { runExplain(ctx, tool, status) }
+		hold := completedStatusPageFeedbackHolder(
+			server.URL(), os.Stdout, os.Stdin, status.ExplainSignal(), explain)
 		return runAutoExec(ctx, status, execute, hold)
 	}
 	return outcome
@@ -781,6 +783,18 @@ func newPlanStatusService(clock services.Clock, git models.GitContext, tool mode
 // completedStatusPageHolder drains terminal input during execution, then keeps
 // the completed page available until a fresh Enter or an interruption.
 func completedStatusPageHolder(url string, output io.Writer, input io.Reader) completedPageHolder {
+	return completedStatusPageFeedbackHolder(url, output, input, nil, nil)
+}
+
+// completedStatusPageFeedbackHolder is completedStatusPageHolder with a
+// consumer for requests that arrive while the completed page is open, such as
+// Generate Explanation after chained execution. Each request runs on the page's
+// goroutine in arrival order and keeps the page open until a fresh Enter or an
+// interruption.
+func completedStatusPageFeedbackHolder(
+	url string, output io.Writer, input io.Reader,
+	requestSignal <-chan struct{}, serveRequest func(context.Context),
+) completedPageHolder {
 	ready := make(chan struct{})
 	dismissed := dismissalChannelWhenReady(input, ready)
 	return func(ctx context.Context) {
@@ -788,9 +802,24 @@ func completedStatusPageHolder(url string, output io.Writer, input io.Reader) co
 			"determined: execution finished; status page still serving at %s — press Enter to exit\n",
 			url)
 		close(ready)
+		waitForCompletedPage(ctx, dismissed, requestSignal, serveRequest)
+	}
+}
+
+// waitForCompletedPage waits for terminal dismissal while serving request
+// signals from the completed page. A nil signal disables request handling, and
+// a nil handler ignores received signals.
+func waitForCompletedPage(ctx context.Context, dismissed <-chan struct{}, requestSignal <-chan struct{}, serveRequest func(context.Context)) {
+	for {
 		select {
 		case <-ctx.Done():
+			return
 		case <-dismissed:
+			return
+		case <-requestSignal:
+			if serveRequest != nil {
+				serveRequest(ctx)
+			}
 		}
 	}
 }
