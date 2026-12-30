@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/url"
 	"strconv"
@@ -94,6 +95,59 @@ func TestChatClientOneShotTimesOutWithoutReply(t *testing.T) {
 
 	if err := client.Ask(context.Background(), "status"); err == nil || !strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("error = %v, want reply timeout", err)
+	}
+}
+
+type heldChatResponder struct {
+	received chan struct{}
+	release  chan struct{}
+}
+
+func (r *heldChatResponder) Answer(request models.ChatRequest) models.ChatResponse {
+	close(r.received)
+	<-r.release
+	return models.ChatResponse{ID: request.ID, Type: models.ChatResponseReply, Text: "late"}
+}
+
+func (*heldChatResponder) Events(models.PlanSessionStatus, models.PlanSessionStatus) []models.ChatResponse {
+	return nil
+}
+
+func TestChatClientOneShotCancellationInterruptsReplyWait(t *testing.T) {
+	responder := &heldChatResponder{received: make(chan struct{}), release: make(chan struct{})}
+	source := newChatStatusSource(chatSnapshot())
+	server := clients.NewPlanStatusServer(source, &fakeAnnotationSink{}, &fakeImplementSink{}, serverClock{}).WithChatResponder(responder)
+	if err := server.Start(); err != nil {
+		t.Fatalf("start held server: %v", err)
+	}
+	defer func() {
+		close(responder.release)
+		shutdown(t, server)
+	}()
+	const replyTimeout = time.Second
+	client := services.NewChatClient(locatorForURL(t, server.URL()), clients.NewWebSocketDialer(), strings.NewReader(""), &bytes.Buffer{}, replyTimeout)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- client.Ask(ctx, "status") }()
+
+	select {
+	case <-responder.received:
+	case <-time.After(replyTimeout):
+		t.Fatal("server did not receive the chat request")
+	}
+	canceledAt := time.Now()
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context cancellation", err)
+		}
+		if elapsed := time.Since(canceledAt); elapsed >= replyTimeout/2 {
+			t.Fatalf("Ask returned after %v, want prompt cancellation", elapsed)
+		}
+	case <-time.After(2 * replyTimeout):
+		t.Fatal("Ask did not return after cancellation")
 	}
 }
 

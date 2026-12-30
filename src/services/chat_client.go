@@ -38,22 +38,45 @@ func (c *ChatClient) Ask(ctx context.Context, question string) error {
 		return err
 	}
 	defer connection.Close() //nolint:errcheck
-	if err := connection.SetDeadline(time.Now().Add(c.timeout)); err != nil {
-		return fmt.Errorf("set chat deadline: %w", err)
+	stop, err := c.prepareReplyWait(ctx, connection)
+	if err != nil {
+		return err
 	}
+	defer stop()
 	request := models.ChatRequest{ID: "1", Type: models.ChatRequestMessage, Text: question}
 	if err := writeChatRequest(connection, request); err != nil {
-		return err
+		return waitError(ctx, err)
 	}
 	response, err := readChatResponse(connection)
 	if err != nil {
-		return fmt.Errorf("wait for chat reply: %w", err)
+		return fmt.Errorf("wait for chat reply: %w", waitError(ctx, err))
 	}
 	if response.ID != request.ID || response.Type != models.ChatResponseReply {
 		return fmt.Errorf("unexpected chat response for request %q", request.ID)
 	}
 	fmt.Fprintln(c.output, response.Text)
 	return nil
+}
+
+// prepareReplyWait bounds the socket exchange and installs a context watcher
+// that expires the socket deadline on cancellation, so a pending read returns
+// immediately instead of waiting out the full reply timeout.
+func (c *ChatClient) prepareReplyWait(ctx context.Context, connection models.ChatConnection) (func() bool, error) {
+	if err := connection.SetDeadline(time.Now().Add(c.timeout)); err != nil {
+		return nil, fmt.Errorf("set chat deadline: %w", err)
+	}
+	return context.AfterFunc(ctx, func() {
+		connection.SetDeadline(time.Now()) //nolint:errcheck
+	}), nil
+}
+
+// waitError reports context cancellation ahead of the transport error it
+// caused, so an interrupted wait is not misreported as an I/O timeout.
+func waitError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // Converse subscribes to events and exchanges stdin lines until either side
