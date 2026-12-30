@@ -57,6 +57,46 @@ func TestImplementReachableAfterExplicitBindOptIn(t *testing.T) {
 	}
 }
 
+// TestStatusServerAdvertisesSpecificBindAddress proves a listener bound to a
+// requested non-default address reports and serves that address rather than
+// hardcoding localhost.
+func TestStatusServerAdvertisesSpecificBindAddress(t *testing.T) {
+	server := clients.NewPlanStatusServer(newFakePlanStatusSource(models.PlanSessionStatus{}), &fakeAnnotationSink{}, &fakeImplementSink{}, serverClock{}).
+		WithBindHost("127.0.0.2")
+	startBindServer(t, server)
+
+	want := fmt.Sprintf("http://127.0.0.2:%d/", server.Port())
+	if got := server.Host(); got != "127.0.0.2" {
+		t.Fatalf("Host() = %q, want %q", got, "127.0.0.2")
+	}
+	if got := server.URL(); got != want {
+		t.Fatalf("URL() = %q, want %q", got, want)
+	}
+
+	response, err := http.Get(server.URL())
+	if err != nil {
+		t.Fatalf("GET %s error = %v, want nil", server.URL(), err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || response.Header.Get(clients.StatusPageHeader) != "1" {
+		t.Fatalf("status/header = %d/%q, want 200 with the determined status page header",
+			response.StatusCode, response.Header.Get(clients.StatusPageHeader))
+	}
+}
+
+// TestStatusServerWildcardBindAdvertisesLocalhost proves a wildcard bind keeps
+// advertising a usable local address instead of 0.0.0.0.
+func TestStatusServerWildcardBindAdvertisesLocalhost(t *testing.T) {
+	server := clients.NewPlanStatusServer(newFakePlanStatusSource(models.PlanSessionStatus{}), &fakeAnnotationSink{}, &fakeImplementSink{}, serverClock{}).
+		WithBindHost("0.0.0.0")
+	startBindServer(t, server)
+
+	want := fmt.Sprintf("http://localhost:%d/", server.Port())
+	if got := server.URL(); got != want {
+		t.Fatalf("URL() = %q, want %q", got, want)
+	}
+}
+
 // postImplementWithToken posts /implement carrying the session token, so these
 // bind-focused tests keep exercising the network layer rather than the
 // token gate.
