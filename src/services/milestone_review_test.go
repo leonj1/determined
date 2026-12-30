@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -41,6 +42,19 @@ func (f *reviewFileStore) Remove(path string) error          { delete(f.data, pa
 type reviewRunner struct{}
 
 func (reviewRunner) Run(context.Context, models.Invocation, io.Writer) error { return nil }
+
+type reviewScriptRunner struct {
+	calls  int
+	script func(call int, out io.Writer) error
+}
+
+func (r *reviewScriptRunner) Run(_ context.Context, _ models.Invocation, out io.Writer) error {
+	r.calls++
+	if r.script == nil {
+		return nil
+	}
+	return r.script(r.calls, out)
+}
 
 type reviewClock struct{}
 
@@ -92,6 +106,71 @@ func TestMilestoneDefinitionChangeInvalidatesVerifiedState(t *testing.T) {
 	merged := mergeMilestoneState(state, changed)
 	if merged.Milestones["1"].Verified {
 		t.Fatal("changed milestone must not stay verified")
+	}
+}
+
+func TestMilestoneElaborationFailureDoesNotApproveOrExecuteDraft(t *testing.T) {
+	files := &reviewFileStore{
+		data: map[string]string{
+			"PLAN.md":       "# Plan\n",
+			"MILESTONES.md": "## Milestone 1: first\nGoal: ship\nWorking state: works\nRisks retired: none\nDepends on: none\n",
+		},
+		readError: map[string]error{},
+	}
+	cfg := models.Config{
+		Milestones:          true,
+		PlanFile:            "PLAN.md",
+		StepsFile:           "STEPS.md",
+		MilestonesFile:      "MILESTONES.md",
+		MilestoneStateFile:  ".determined/milestones.json",
+		DivergenceFile:      "DIVERGENCE.md",
+		StopFile:            "STOP.md",
+		Tool:                models.DroidTool{},
+		MaxStalledIterations: 1,
+	}
+	runner := &reviewScriptRunner{script: func(call int, out io.Writer) error {
+		switch call {
+		case 1:
+			if err := files.Write("STEPS.md", "- [ ] 1. Partial step.\n  Done when: never.\n"); err != nil {
+				return err
+			}
+			return errors.New("exit status 7")
+		case 2:
+			fmt.Fprint(out, "VERDICT: PASS\n")
+		}
+		return nil
+	}}
+	workerCalls := 0
+	factory := func(inner models.Config) *Orchestrator {
+		workerCalls++
+		return NewOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, inner)
+	}
+	var terminal strings.Builder
+	o := NewMilestoneOrchestrator(runner, files, reviewClock{}, reviewLogs{}, &terminal, cfg, factory, nil)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeDroidFailed || outcome.ExitCode() == 0 {
+		t.Fatalf("outcome = %v (exit %d), want a failed run", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 1 {
+		t.Fatalf("tool calls = %d, want only the failed elaboration", runner.calls)
+	}
+	if workerCalls != 0 {
+		t.Fatalf("worker executions = %d, want none after failed elaboration", workerCalls)
+	}
+	state, found, err := LoadMilestoneState(files, cfg.MilestoneStateFile)
+	if err != nil || !found {
+		t.Fatalf("load milestone state: found=%v err=%v", found, err)
+	}
+	if status := state.Milestones["1"]; status.IntentChecked || status.ApprovedRevision != 0 {
+		t.Fatalf("milestone state = %+v, want unapproved after failed elaboration", status)
+	}
+	if files.Exists("STOP.md") {
+		t.Fatal("STOP.md exists, want no worker completion after failed elaboration")
+	}
+	if !strings.Contains(terminal.String(), "elaboration failed") {
+		t.Fatalf("terminal output = %q, want the elaboration failure reported", terminal.String())
 	}
 }
 
