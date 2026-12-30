@@ -42,15 +42,35 @@ type fakeRunner struct {
 	calls       int
 	invocations []models.Invocation
 	script      func(call int, out io.Writer) error
+	// insideWorkTree controls the fake's answer to git's work-tree detection
+	// probe, so checkpoint tests can exercise repository and non-repository
+	// working directories without touching the filesystem.
+	insideWorkTree bool
 }
 
 func (r *fakeRunner) Run(_ context.Context, inv models.Invocation, out io.Writer) error {
 	r.calls++
 	r.invocations = append(r.invocations, inv)
+	if isWorkTreeProbe(inv) {
+		return r.answerWorkTreeProbe(out)
+	}
 	if r.script == nil {
 		return nil
 	}
 	return r.script(r.calls, out)
+}
+
+func (r *fakeRunner) answerWorkTreeProbe(out io.Writer) error {
+	if !r.insideWorkTree {
+		return errors.New("fatal: not a git repository")
+	}
+	io.WriteString(out, "true\n")
+	return nil
+}
+
+func isWorkTreeProbe(inv models.Invocation) bool {
+	return inv.Binary == "git" && len(inv.Args) == 2 &&
+		inv.Args[0] == "rev-parse" && inv.Args[1] == "--is-inside-work-tree"
 }
 
 // prompt extracts the prompt embedded in the call-th recorded invocation,
@@ -1546,21 +1566,20 @@ func TestVerifiedStepIsGitCheckpointed(t *testing.T) {
 	cfg.Verify = true
 	cfg.GitCheckpoint = true
 	fs := stepsFileStore()
-	fs.Write(".git", "")
-	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+	runner := &fakeRunner{insideWorkTree: true, script: func(call int, _ io.Writer) error {
 		switch call {
 		case 1: // work: check step 1
 			fs.Write("STEPS.md", twoStepsFirstChecked)
 		case 2: // simplicity check approves step 1
 		case 3: // verifier approves step 1
-		// 4, 5: git add + git commit checkpoint step 1
-		case 6: // work: check step 2
+		// 4: work-tree probe; 5, 6: git add + git commit checkpoint step 1
+		case 7: // work: check step 2
 			fs.Write("STEPS.md", twoStepsAllChecked)
-		case 7: // simplicity check approves step 2
-		case 8: // verifier approves step 2
-			// 9, 10: git add + git commit checkpoint step 2
-		// 11: the docs update
-		case 12: // the whole-plan audit approves
+		case 8: // simplicity check approves step 2
+		case 9: // verifier approves step 2
+			// 10: work-tree probe; 11, 12: git add + git commit checkpoint step 2
+		// 13: the docs update
+		case 14: // the whole-plan audit approves
 			fs.Write("STOP.md", "audit: plan satisfied")
 		}
 		return nil
@@ -1573,12 +1592,14 @@ func TestVerifiedStepIsGitCheckpointed(t *testing.T) {
 		t.Fatalf("expected a clean completion, got %v (exit %d)", outcome, outcome.ExitCode())
 	}
 	git := runner.gitInvocations()
-	if len(git) != 4 {
-		t.Fatalf("expected add+commit per verified step (4 git runs), got %d", len(git))
+	if len(git) != 6 {
+		t.Fatalf("expected a work-tree probe plus add+commit per verified step (6 git runs), got %d", len(git))
 	}
 	wantArgs := [][]string{
+		{"rev-parse", "--is-inside-work-tree"},
 		{"add", "-A"},
 		{"commit", "-m", "determined: step 1: 1. Add the widget."},
+		{"rev-parse", "--is-inside-work-tree"},
 		{"add", "-A"},
 		{"commit", "-m", "determined: step 2: 2. Document the widget."},
 	}
@@ -1587,8 +1608,10 @@ func TestVerifiedStepIsGitCheckpointed(t *testing.T) {
 			t.Fatalf("git invocation %d: expected %q, got %q", i+1, strings.Join(want, " "), got)
 		}
 	}
-	if runner.invocations[3].Binary != "git" || runner.invocations[4].Binary != "git" {
-		t.Fatal("expected the checkpoint to run right after the verifier approves the step")
+	for _, index := range []int{3, 4, 5} {
+		if runner.invocations[index].Binary != "git" {
+			t.Fatalf("expected the checkpoint to run right after the verifier approves the step, invocation %d = %+v", index, runner.invocations[index])
+		}
 	}
 }
 
@@ -1634,9 +1657,9 @@ func TestGitCheckpointSkippedOutsideGitRepository(t *testing.T) {
 		switch call {
 		case 1: // work: check step 1
 			fs.Write("STEPS.md", twoStepsFirstChecked)
-		case 4: // work: check step 2 (2-3 and 5-6 are simplicity + verifier approvals)
+		case 5: // work: check step 2 (2-3 and 6-7 are simplicity + verifier; 4 and 8 are failed probes)
 			fs.Write("STEPS.md", twoStepsAllChecked)
-		case 8: // the whole-plan audit approves (7 is the docs update)
+		case 10: // the whole-plan audit approves (9 is the docs update)
 			fs.Write("STOP.md", "audit: plan satisfied")
 		}
 		return nil
@@ -1648,11 +1671,57 @@ func TestGitCheckpointSkippedOutsideGitRepository(t *testing.T) {
 	if outcome != models.OutcomeStopped {
 		t.Fatalf("expected the run to complete without a repository, got %v", outcome)
 	}
-	if got := runner.gitInvocations(); len(got) != 0 {
-		t.Fatalf("expected no git invocations outside a git repository, got %d", len(got))
+	git := runner.gitInvocations()
+	if len(git) != 2 {
+		t.Fatalf("expected only work-tree probes outside a git repository (2 git runs), got %d", len(git))
+	}
+	for i, inv := range git {
+		if !isWorkTreeProbe(inv) {
+			t.Fatalf("expected git invocation %d to be only a work-tree probe, got %+v", i+1, inv)
+		}
 	}
 	if !strings.Contains(terminal.String(), "not a git repository; skipping git checkpoint") {
 		t.Fatalf("expected a terminal note about the skipped checkpoint, got:\n%s", terminal.String())
+	}
+}
+
+func TestGitCheckpointRunsFromRepositorySubdirectory(t *testing.T) {
+	cfg := config(0)
+	cfg.Verify = true
+	cfg.SimplicityReviews = false
+	cfg.GitCheckpoint = true
+	fs := plannedFileStore("- [ ] 1. Add the widget.\n  Done when: widget tests pass.\n")
+	// No .git entry is present: the working directory is a repository
+	// subdirectory, so only git's own work-tree detection recognizes it.
+	runner := &fakeRunner{insideWorkTree: true, script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1: // work: check step 1
+			fs.Write("STEPS.md", "- [x] 1. Add the widget.\n  Done when: widget tests pass.\n")
+		case 7: // the whole-plan audit approves (2 verify; 3 probe; 4-5 add+commit; 6 docs)
+			fs.Write("STOP.md", "audit: plan satisfied")
+		}
+		return nil
+	}}
+	o := services.NewOrchestrator(runner, fs, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeStopped || outcome.ExitCode() != 0 {
+		t.Fatalf("expected a clean completion from a repository subdirectory, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	git := runner.gitInvocations()
+	if len(git) != 3 {
+		t.Fatalf("expected probe+add+commit for the verified step (3 git runs), got %d", len(git))
+	}
+	wantArgs := [][]string{
+		{"rev-parse", "--is-inside-work-tree"},
+		{"add", "-A"},
+		{"commit", "-m", "determined: step 1: 1. Add the widget."},
+	}
+	for i, want := range wantArgs {
+		if got := strings.Join(git[i].Args, " "); got != strings.Join(want, " ") {
+			t.Fatalf("git invocation %d: expected %q, got %q", i+1, strings.Join(want, " "), got)
+		}
 	}
 }
 

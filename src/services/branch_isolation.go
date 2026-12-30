@@ -13,6 +13,7 @@ import (
 // its commits off a default branch. The real implementation is
 // clients.ExecGitWorkspace.
 type GitWorkspace interface {
+	InsideWorkTree(ctx context.Context) (bool, error)
 	CurrentBranch(ctx context.Context) (models.BranchName, error)
 	Head(ctx context.Context) (models.CommitSHA, error)
 	CreateBranch(ctx context.Context, name models.BranchName) error
@@ -36,12 +37,14 @@ func NewBranchIsolation(git GitWorkspace, files FileStore, clock Clock, terminal
 }
 
 // Begin creates and switches to a fresh run branch when the working directory
-// is a git repository currently on a default branch, returning the state
-// Finish needs. Outside a repository, on a non-default branch, or where the
+// is inside a git work tree currently on a default branch, returning the state
+// Finish needs. Git's own work-tree detection recognizes subdirectories of a
+// repository. Outside a work tree, on a non-default branch, or where the
 // current branch cannot be read (an unborn or detached HEAD), there is nothing
 // to protect and the zero state is returned.
 func (b *BranchIsolation) Begin(ctx context.Context) (models.BranchState, error) {
-	if !b.files.Exists(".git") {
+	inside, err := b.git.InsideWorkTree(ctx)
+	if err != nil || !inside {
 		return models.BranchState{}, nil
 	}
 	current, err := b.git.CurrentBranch(ctx)

@@ -17,6 +17,16 @@ type ExecGitWorkspace struct{}
 // NewExecGitWorkspace constructs an ExecGitWorkspace.
 func NewExecGitWorkspace() ExecGitWorkspace { return ExecGitWorkspace{} }
 
+// InsideWorkTree reports whether the working directory is inside a git work
+// tree, using git's own repository discovery so subdirectories are recognized.
+func (ExecGitWorkspace) InsideWorkTree(ctx context.Context) (bool, error) {
+	out, err := gitOutput(ctx, "rev-parse", "--is-inside-work-tree")
+	if err != nil {
+		return false, err
+	}
+	return out == "true", nil
+}
+
 // CurrentBranch returns the checked-out branch name. A detached or unborn
 // HEAD yields an error.
 func (ExecGitWorkspace) CurrentBranch(ctx context.Context) (models.BranchName, error) {
