@@ -26,7 +26,9 @@ func (o *Orchestrator) initializeReviewPolicy() {
 		o.remediationsLeft = BudgetFor(o.profile.Size)
 	}
 	if o.files.Exists(o.cfg.StopFile) {
-		_ = o.files.Remove(o.cfg.StopFile)
+		if err := o.files.Remove(o.cfg.StopFile); err != nil {
+			fmt.Fprintf(o.terminal, "determined: could not delete existing %s: %v\n", o.cfg.StopFile, err)
+		}
 	}
 }
 
@@ -63,7 +65,9 @@ func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) 
 	}
 	verdict, ok := ParseGateVerdict(result.output, "SATISFIED", "GAP")
 	if !ok && o.files.Exists(o.cfg.StopFile) {
-		_ = o.files.Remove(o.cfg.StopFile)
+		if err := o.files.Remove(o.cfg.StopFile); err != nil {
+			fmt.Fprintf(o.terminal, "determined: could not delete %s: %v\n", o.cfg.StopFile, err)
+		}
 		o.auditPassed = true
 		return models.OutcomeStopped, false
 	}
@@ -92,7 +96,9 @@ func (o *Orchestrator) applyAuditGap(output, rationale string) {
 		}
 		o.appendStep("Audit remediation: "+title, "The implementation aligns with the goal.", rationale)
 	}
-	_ = o.files.Append("FIXES.md", fmt.Sprintf("- Audit gap: %s\n", rationale))
+	if err := o.files.Append("FIXES.md", fmt.Sprintf("- Audit gap: %s\n", rationale)); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not record the audit gap in FIXES.md: %v\n", err)
+	}
 }
 
 func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outcome, bool) {
@@ -108,7 +114,10 @@ func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outco
 		o.specialistsRun[name] = true
 		for _, finding := range ParseReviewFindings(result.output, name) {
 			if finding.Severity == "advisory" || o.acceptedTradeOff(finding.Title) {
-				_ = o.files.Append("NOTES.md", fmt.Sprintf("Advisory (%s): %s — %s\n", name, finding.Title, finding.Evidence))
+				note := fmt.Sprintf("Advisory (%s): %s — %s\n", name, finding.Title, finding.Evidence)
+				if err := o.files.Append("NOTES.md", note); err != nil {
+					fmt.Fprintf(o.terminal, "determined: could not record the advisory finding in NOTES.md: %v\n", err)
+				}
 				continue
 			}
 			if !o.queueFinding(finding) {
@@ -128,7 +137,9 @@ func (o *Orchestrator) queueFinding(f ReviewFinding) bool {
 	text := fmt.Sprintf("Remediation (%s) %s: %s", f.Specialist, f.ID, f.Title)
 	o.pendingFindings[text] = f
 	o.appendStep(text, fmt.Sprintf("The %s finding %s no longer applies.", f.Specialist, f.ID), "the targeted re-check answers RESOLVED.")
-	_ = o.files.Append("FIXES.md", fmt.Sprintf("- %s %s: %s; evidence: %s; fix: %s\n", f.Specialist, f.ID, f.Title, f.Evidence, f.Fix))
+	if err := o.files.Append("FIXES.md", fmt.Sprintf("- %s %s: %s; evidence: %s; fix: %s\n", f.Specialist, f.ID, f.Title, f.Evidence, f.Fix)); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not record finding %s in FIXES.md: %v\n", f.ID, err)
+	}
 	return true
 }
 
@@ -151,7 +162,9 @@ func (o *Orchestrator) verifyRemediation(ctx context.Context, i int, step Step) 
 		return result, true
 	}
 	o.uncheckStep(i)
-	_ = o.files.Append("FIXES.md", fmt.Sprintf("- %s remains unresolved: %s\n", finding.ID, verdict.Rationale))
+	if err := o.files.Append("FIXES.md", fmt.Sprintf("- %s remains unresolved: %s\n", finding.ID, verdict.Rationale)); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not record unresolved finding %s in FIXES.md: %v\n", finding.ID, err)
+	}
 	if !o.spendRemediation("re-check "+finding.ID, verdict.Rationale) {
 		return invocationResult{outcome: models.OutcomeRemediationBudget, stop: true, succeeded: true}, true
 	}
@@ -175,7 +188,9 @@ func (o *Orchestrator) noteOpenRemediations() {
 			open = append(open, step.Text)
 		}
 	}
-	_ = o.files.Append("NOTES.md", "\n## Remediation budget exhausted\n\n- "+strings.Join(open, "\n- ")+"\n")
+	if err := o.files.Append("NOTES.md", "\n## Remediation budget exhausted\n\n- "+strings.Join(open, "\n- ")+"\n"); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not record the open remediations in NOTES.md: %v\n", err)
+	}
 }
 
 func (o *Orchestrator) invokeReadOnly(ctx context.Context, prompt string, progress progressMessage) invocationResult {
@@ -255,7 +270,10 @@ func (o *Orchestrator) acceptedTradeOff(title string) bool {
 }
 
 func (o *Orchestrator) appendStep(text, purpose, done string) {
-	_ = o.files.Append(o.cfg.StepsFile, fmt.Sprintf("\n- [ ] %s\n  Purpose: %s\n  Done when: %s\n", text, purpose, done))
+	entry := fmt.Sprintf("\n- [ ] %s\n  Purpose: %s\n  Done when: %s\n", text, purpose, done)
+	if err := o.files.Append(o.cfg.StepsFile, entry); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not add the step to %s: %v\n", o.cfg.StepsFile, err)
+	}
 }
 
 func (o *Orchestrator) uncheckStep(index int) {
@@ -273,5 +291,7 @@ func (o *Orchestrator) uncheckStep(index int) {
 			break
 		}
 	}
-	_ = o.files.Write(o.cfg.StepsFile, strings.Join(lines, "\n"))
+	if err := o.files.Write(o.cfg.StepsFile, strings.Join(lines, "\n")); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not reopen the step in %s: %v\n", o.cfg.StepsFile, err)
+	}
 }
