@@ -141,9 +141,14 @@ type Orchestrator struct {
 	profile          models.ReviewProfile
 	remediationsLeft int
 	auditPassed      bool
-	specialistsRun   map[string]bool
-	pendingFindings  map[string]ReviewFinding
-	nextFindingID    int
+	// completionAuthorized records that the orchestrator's own completion
+	// phase ran the audit, every required specialist, and the docs pass,
+	// then wrote STOP.md. A STOP.md created by a worker or reviewer is never
+	// sufficient on its own to end the run successfully.
+	completionAuthorized bool
+	specialistsRun       map[string]bool
+	pendingFindings      map[string]ReviewFinding
+	nextFindingID        int
 }
 
 // invocationResult distinguishes a successful tool run from a retryable
@@ -557,10 +562,11 @@ func (o *Orchestrator) preIteration(ctx context.Context, deadline time.Time) (mo
 
 // checkCompletion decides whether the run is finished by parsing the steps
 // file. Checked boxes alone are not success: the run ends cleanly only when
-// every step is checked AND the whole-plan audit has recorded its approval as
-// STOP.md. With specialist gates enabled, an existing sentinel is discarded
-// so the current run performs those reviews before auditing. A STOP.md that
-// appears while unchecked steps remain is also deleted.
+// every step is checked AND the orchestrator's completion phase authorized
+// completion by writing STOP.md after the audit, required specialist reviews,
+// and docs pass. Any STOP.md not written by that phase is deleted, including
+// one a worker creates while checking the final step, so it can never bypass
+// the completion gates.
 func (o *Orchestrator) checkCompletion() (models.Outcome, bool) {
 	content, err := o.files.Read(o.cfg.StepsFile)
 	if err != nil {
@@ -569,9 +575,10 @@ func (o *Orchestrator) checkCompletion() (models.Outcome, bool) {
 	steps := ParseSteps(content)
 	switch {
 	case AllStepsComplete(steps):
-		if o.files.Exists(o.cfg.StopFile) {
+		if o.completionAuthorized && o.files.Exists(o.cfg.StopFile) {
 			return models.OutcomeStopped, true
 		}
+		o.deleteUnauthorizedStop()
 	case len(steps) > 0:
 		o.deletePrematureStop()
 	case o.files.Exists(o.cfg.StopFile):
@@ -591,6 +598,23 @@ func (o *Orchestrator) deleteUnreviewedStop() {
 	}
 	fmt.Fprintf(o.terminal,
 		"determined: warning: removed existing %s so specialist reviews can run\n",
+		o.cfg.StopFile)
+}
+
+// deleteUnauthorizedStop removes a STOP.md that the completion phase did not
+// authorize. A worker can create the sentinel while checking the last step;
+// leaving it in place would let the next checkCompletion accept success before
+// the whole-plan audit and selected reviews run.
+func (o *Orchestrator) deleteUnauthorizedStop() {
+	if !o.files.Exists(o.cfg.StopFile) {
+		return
+	}
+	if err := o.files.Remove(o.cfg.StopFile); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not delete unauthorized %s: %v\n", o.cfg.StopFile, err)
+		return
+	}
+	fmt.Fprintf(o.terminal,
+		"determined: warning: removed %s written outside the completion phase; the whole-plan audit and required reviews must approve completion\n",
 		o.cfg.StopFile)
 }
 
@@ -641,9 +665,9 @@ func (o *Orchestrator) stalledOut(completedBefore int) bool {
 }
 
 // runComplete reports whether the run's success condition holds: every step
-// checked and the whole-plan audit's STOP.md approval present.
+// checked and the completion phase has authorized STOP.md.
 func (o *Orchestrator) runComplete(steps []Step) bool {
-	return AllStepsComplete(steps) && o.files.Exists(o.cfg.StopFile)
+	return AllStepsComplete(steps) && o.completionAuthorized && o.files.Exists(o.cfg.StopFile)
 }
 
 // stepOverran tracks how long the loop has been aiming at the same unchecked
