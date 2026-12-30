@@ -97,6 +97,9 @@ type Orchestrator struct {
 	stall    StallResolver
 	guard    *TamperGuard
 	cfg      models.Config
+	// budgetDeadline pins the run-wide deadline supplied by an outer
+	// orchestrator; zero derives the deadline from cfg.Budget at Run start.
+	budgetDeadline time.Time
 
 	iteration int
 	// stalled counts consecutive iterations that checked no new step; hitting
@@ -202,6 +205,14 @@ func (o *Orchestrator) WithTaskControl(control TaskController) *Orchestrator {
 // the orchestrator for chaining. Without one a stall stops the run outright.
 func (o *Orchestrator) WithStallResolver(stall StallResolver) *Orchestrator {
 	o.stall = stall
+	return o
+}
+
+// WithBudgetDeadline pins the run's budget to an absolute clock deadline so a
+// caller that owns a run-wide budget can share it across this execution. A
+// zero deadline derives the deadline from cfg.Budget at Run start.
+func (o *Orchestrator) WithBudgetDeadline(deadline time.Time) *Orchestrator {
+	o.budgetDeadline = deadline
 	return o
 }
 
@@ -1317,6 +1328,9 @@ func (o *Orchestrator) recordFailure(ctx context.Context, err error) (models.Out
 // deadline returns the wall-clock instant the run must stop by, or the zero
 // time when the budget is unlimited.
 func (o *Orchestrator) deadline() time.Time {
+	if !o.budgetDeadline.IsZero() {
+		return o.budgetDeadline
+	}
 	if o.cfg.Budget <= 0 {
 		return time.Time{}
 	}
