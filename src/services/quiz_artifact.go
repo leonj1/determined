@@ -20,16 +20,49 @@ func ParseQuiz(content string, explanation string) ([]models.QuizQuestion, error
 	if err != nil {
 		return nil, err
 	}
-	var artifact struct {
-		Questions []models.QuizQuestion `json:"questions"`
+	questions, err := decodeQuizQuestions(content)
+	if err != nil {
+		return nil, err
 	}
+	if err := validateQuiz(questions, headings); err != nil {
+		return nil, err
+	}
+	return questions, nil
+}
+
+type quizArtifact struct {
+	Questions []quizArtifactQuestion `json:"questions"`
+}
+
+// quizArtifactQuestion keeps CorrectIndex as a pointer so decoding can tell an
+// explicit zero apart from a missing or null field.
+type quizArtifactQuestion struct {
+	Question      string   `json:"question"`
+	Choices       []string `json:"choices"`
+	CorrectIndex  *int     `json:"correctIndex"`
+	Rationale     string   `json:"rationale"`
+	SourceSection string   `json:"sourceSection"`
+}
+
+func decodeQuizQuestions(content string) ([]models.QuizQuestion, error) {
+	var artifact quizArtifact
 	if err := json.Unmarshal([]byte(content), &artifact); err != nil {
 		return nil, fmt.Errorf("parse quiz: %w", err)
 	}
-	if err := validateQuiz(artifact.Questions, headings); err != nil {
-		return nil, err
+	questions := make([]models.QuizQuestion, len(artifact.Questions))
+	for i, question := range artifact.Questions {
+		if question.CorrectIndex == nil {
+			return nil, fmt.Errorf("quiz question %d: correctIndex must be present and non-null", i+1)
+		}
+		questions[i] = models.QuizQuestion{
+			Question:      question.Question,
+			Choices:       question.Choices,
+			CorrectIndex:  *question.CorrectIndex,
+			Rationale:     question.Rationale,
+			SourceSection: question.SourceSection,
+		}
 	}
-	return artifact.Questions, nil
+	return questions, nil
 }
 
 func extractHeadings(markdown string) (headingInventory, error) {
