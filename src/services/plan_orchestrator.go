@@ -132,7 +132,9 @@ func (o *PlanOrchestrator) Run(ctx context.Context) models.Outcome {
 		outcome = models.OutcomeDroidFailed
 	}
 	if planSucceeded(outcome) {
-		o.refreshDemo(ctx)
+		if demoOutcome, stop := o.refreshDemo(ctx); stop {
+			outcome = demoOutcome
+		}
 	}
 	o.reportFinish(outcome)
 	return outcome
@@ -143,25 +145,29 @@ func planSucceeded(outcome models.Outcome) bool {
 }
 
 // refreshDemo clears any prior artifact after a finished plan. Interactive
-// sessions then run the eligibility gate as a distinct post-plan step.
-func (o *PlanOrchestrator) refreshDemo(ctx context.Context) {
+// sessions then run the eligibility gate as a distinct post-plan step. It
+// reports an explicit Stop from the status page so the caller replaces the
+// earlier planning success with OutcomeUserStopped.
+func (o *PlanOrchestrator) refreshDemo(ctx context.Context) (models.Outcome, bool) {
 	if o.cfg.DemoInvocation.Binary == "" || o.cfg.DemoFile == "" {
-		return
+		return models.OutcomePlanReady, false
 	}
 	if o.status != nil {
 		o.status.SetDemo("")
 	}
 	o.files.Remove(o.cfg.DemoFile)
 	if o.status == nil {
-		return
+		return models.OutcomePlanReady, false
 	}
 	plan, err := o.files.Read(o.cfg.PlanFile)
 	if err != nil || !demoEligible(ReviewProfileOf(plan)) {
-		return
+		return models.OutcomePlanReady, false
 	}
-	if _, stop := o.runInvocation(ctx, o.cfg.DemoInvocation, "generating UI demo"); stop {
-		return
+	outcome, stop := o.runInvocation(ctx, o.cfg.DemoInvocation, "generating UI demo")
+	if stop && outcome == models.OutcomeUserStopped {
+		return outcome, true
 	}
+	return models.OutcomePlanReady, false
 }
 
 func (o *PlanOrchestrator) create(ctx context.Context, deadline time.Time) models.Outcome {
