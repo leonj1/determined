@@ -35,11 +35,12 @@ func (o *Orchestrator) runCompletionPhase(ctx context.Context) (models.Outcome, 
 		return o.runGoalAudit(ctx)
 	}
 	if o.cfg.SpecializedReviews {
-		if outcome, stop := o.runRequiredSpecialists(ctx); stop {
+		outcome, stop, completed := o.runRequiredSpecialists(ctx)
+		if stop {
 			return outcome, true
 		}
-		if !AllStepsComplete(o.parsedSteps()) {
-			return models.OutcomeStopped, false
+		if !completed || !AllStepsComplete(o.parsedSteps()) {
+			return outcome, false
 		}
 	}
 	result := o.updateDocs(ctx)
@@ -95,28 +96,46 @@ func (o *Orchestrator) applyAuditGap(output, rationale string) {
 	_ = o.files.Append("FIXES.md", fmt.Sprintf("- Audit gap: %s\n", rationale))
 }
 
-func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outcome, bool) {
+func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outcome, bool, bool) {
 	for _, name := range o.profile.RequiredSpecialists {
 		if o.specialistsRun[name] {
 			continue
 		}
-		review := reviewNamed(name)
-		result := o.invokeReadOnly(ctx, specializedReviewPrompt(review), progressMessage("running "+name+" review"))
-		if result.stop || !result.succeeded {
-			return result.outcome, result.stop
-		}
-		o.specialistsRun[name] = true
-		for _, finding := range ParseReviewFindings(result.output, name) {
-			if finding.Severity == "advisory" || o.acceptedTradeOff(finding.Title) {
-				_ = o.files.Append("NOTES.md", fmt.Sprintf("Advisory (%s): %s — %s\n", name, finding.Title, finding.Evidence))
-				continue
-			}
-			if !o.queueFinding(finding) {
-				return models.OutcomeRemediationBudget, true
-			}
+		outcome, stop, ok := o.runRequiredSpecialist(ctx, name)
+		if stop || !ok {
+			return outcome, stop, false
 		}
 	}
-	return models.OutcomeStopped, false
+	return models.OutcomeStopped, false, true
+}
+
+func (o *Orchestrator) runRequiredSpecialist(ctx context.Context, name string) (models.Outcome, bool, bool) {
+	review := reviewNamed(name)
+	failuresBefore := o.failures
+	result := o.invokeReadOnly(ctx, specializedReviewPrompt(review), progressMessage("running "+name+" review"))
+	if result.stop || !result.succeeded {
+		return result.outcome, result.stop, false
+	}
+	findings, valid := ParseSpecialistReview(result.output, name)
+	if !valid {
+		// invoke resets the counter on process success, but malformed review
+		// output is not a successful gate result: restore the prior streak so
+		// repeated invalid responses still reach MaxConsecutiveFailures.
+		o.failures = failuresBefore
+		outcome, stop := o.recordFailure(ctx, fmt.Errorf("the %s review returned no valid result", name))
+		return outcome, stop, false
+	}
+	o.specialistsRun[name] = true
+	for _, finding := range findings {
+		if finding.Severity == "advisory" || o.acceptedTradeOff(finding.Title) {
+			_ = o.files.Append("NOTES.md", fmt.Sprintf("Advisory (%s): %s — %s\n", name, finding.Title, finding.Evidence))
+			continue
+		}
+		if !o.queueFinding(finding) {
+			return models.OutcomeRemediationBudget, true, false
+		}
+	}
+	return models.OutcomeStopped, false, true
 }
 
 func (o *Orchestrator) queueFinding(f ReviewFinding) bool {
@@ -221,6 +240,45 @@ func ParseReviewFindings(output, specialist string) []ReviewFinding {
 	}
 	flush()
 	return result
+}
+
+// ParseSpecialistReview parses a specialist's response and reports whether it
+// is a valid review result. An explicit NO FINDINGS line is a valid clean
+// result; otherwise at least one well-formed FINDING block must parse. Blank,
+// unrelated, or malformed output is invalid, so it cannot be mistaken for a
+// clean review.
+func ParseSpecialistReview(output, specialist string) ([]ReviewFinding, bool) {
+	findings := ParseReviewFindings(output, specialist)
+	if len(findings) > 0 {
+		return findings, true
+	}
+	if hasFindingHeader(output) {
+		return nil, false
+	}
+	if explicitNoFindings(output) {
+		return nil, true
+	}
+	return nil, false
+}
+
+func hasFindingHeader(output string) bool {
+	for _, raw := range strings.Split(output, "\n") {
+		if hasFoldPrefix(strings.TrimSpace(raw), "FINDING:") {
+			return true
+		}
+	}
+	return false
+}
+
+func explicitNoFindings(output string) bool {
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.EqualFold(line, "NO FINDINGS") ||
+			strings.EqualFold(strings.TrimSuffix(line, "."), "NO FINDINGS") {
+			return true
+		}
+	}
+	return false
 }
 
 func fieldValue(output, prefix string) string {
