@@ -47,10 +47,26 @@ func NewExplanationService(
 	}
 }
 
+// clearStaleArtifact removes a generation target before its invocation so a
+// successful exit that writes nothing cannot publish an artifact left by an
+// earlier run.
+func clearStaleArtifact(files FileStore, terminal io.Writer, path string) bool {
+	if err := files.Remove(path); err != nil {
+		fmt.Fprintf(terminal,
+			"determined: could not clear stale %s before regenerating it: %v\n", path, err)
+		return false
+	}
+	return true
+}
+
 // Run generates the explanation and, on success, the quiz. It reports whether
 // the explanation was produced.
 func (e *ExplanationService) Run(ctx context.Context) bool {
 	e.status.StartExplanation()
+	if !clearStaleArtifact(e.files, e.terminal, e.cfg.ExplanationFile) {
+		e.status.FinishExplanation(false)
+		return false
+	}
 	result := e.invoke(ctx, explainPrompt(e.cfg), "explaining the changes")
 	if !result {
 		e.status.FinishExplanation(false)
@@ -132,6 +148,9 @@ func (e *ExplanationService) invoke(
 
 // quizInvoke runs a quiz-generation invocation and returns the file content.
 func (e *ExplanationService) quizInvoke(ctx context.Context, prompt string) (string, bool) {
+	if !clearStaleArtifact(e.files, e.terminal, e.cfg.QuizFile) {
+		return "", false
+	}
 	if !e.invoke(ctx, prompt, "writing the quiz") {
 		return "", false
 	}
