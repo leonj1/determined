@@ -166,9 +166,15 @@ func (o *PlanOrchestrator) refreshDemo(ctx context.Context) {
 
 func (o *PlanOrchestrator) create(ctx context.Context, deadline time.Time) models.Outcome {
 	for {
-		switch {
-		case ctx.Err() != nil:
+		if ctx.Err() != nil {
 			return models.OutcomeInterrupted
+		}
+		// Resolve the goal before deciding whether to resume a draft, so a
+		// newly requested goal can never be ignored by an existing plan.
+		if outcome, stop := o.seedGoal(ctx); stop {
+			return outcome
+		}
+		switch {
 		case o.planDrafted():
 			if outcome, stop := o.ensureTests(ctx); stop {
 				return outcome
@@ -179,9 +185,6 @@ func (o *PlanOrchestrator) create(ctx context.Context, deadline time.Time) model
 			return o.refine(ctx, deadline)
 		case o.budgetExceeded(deadline):
 			return models.OutcomeBudgetExceeded
-		}
-		if outcome, stop := o.seedGoal(ctx); stop {
-			return outcome
 		}
 
 		if outcome, stop := o.runInvocation(ctx, o.cfg.Invocation, "planning project"); stop {
@@ -252,41 +255,133 @@ func (o *PlanOrchestrator) review(ctx context.Context, deadline time.Time) model
 	return outcome
 }
 
-// seedGoal ensures the planning tool has a goal to read without silently
-// replacing a goal file the user may have prepared by hand.
+// seedGoal resolves the requested goal before the create loop may resume an
+// existing draft, while never silently replacing a goal file the user prepared
+// by hand. With no draft, an existing GOAL.md is confirmed as before. With a
+// draft, a requested goal that differs from GOAL.md asks whether to reuse the
+// old draft or start a fresh plan.
 func (o *PlanOrchestrator) seedGoal(ctx context.Context) (models.Outcome, bool) {
 	if o.goalSeeded {
 		return models.OutcomePlanReady, false
 	}
-	if useExisting, outcome, stop := o.resolveExistingGoal(ctx); stop || useExisting {
-		return outcome, stop
-	}
-	return o.writeGoal()
-}
-
-func (o *PlanOrchestrator) resolveExistingGoal(ctx context.Context) (bool, models.Outcome, bool) {
 	if !o.files.Exists(o.cfg.GoalFile) {
-		return false, models.OutcomePlanReady, false
+		if o.planDrafted() {
+			// A resumed draft without a recorded goal has nothing to compare
+			// against; keep the draft as it stands.
+			return models.OutcomePlanReady, false
+		}
+		return o.writeGoal()
 	}
 	content, err := o.files.Read(o.cfg.GoalFile)
 	if err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.GoalFile, err)
-		return false, models.OutcomeDroidFailed, true
+		return models.OutcomeDroidFailed, true
 	}
 	if incompleteGoal(content) {
 		fmt.Fprintf(o.terminal, "determined: %s is empty or only a bare heading; replacing it with --plan input\n", o.cfg.GoalFile)
-		return false, models.OutcomePlanReady, false
+		if o.planDrafted() {
+			o.discardDraft()
+		}
+		return o.writeGoal()
+	}
+	if o.planDrafted() {
+		return o.resolveDraftGoal(ctx, content)
 	}
 	useExisting, err := o.useExistingGoal(ctx)
 	if err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not read your answer: %v\n", err)
-		return false, models.OutcomeInterrupted, true
+		return models.OutcomeInterrupted, true
 	}
 	if useExisting {
 		o.goalSeeded = true
 		o.reportGoal()
 	}
-	return useExisting, models.OutcomePlanReady, false
+	if useExisting {
+		return models.OutcomePlanReady, false
+	}
+	return o.writeGoal()
+}
+
+// resolveDraftGoal compares the requested goal with the goal recorded for an
+// existing draft. A matching goal resumes without a question; a different one
+// requires an explicit choice between the old draft and a fresh plan.
+func (o *PlanOrchestrator) resolveDraftGoal(ctx context.Context, existing string) (models.Outcome, bool) {
+	if strings.TrimSpace(o.cfg.Goal) == "" {
+		o.goalSeeded = true
+		o.reportGoal()
+		return models.OutcomePlanReady, false
+	}
+	requested, err := o.goalContent()
+	if err != nil {
+		fmt.Fprintf(o.terminal, "determined: %v\n", err)
+		return models.OutcomeInvalidGoal, true
+	}
+	if strings.TrimSpace(requested) == strings.TrimSpace(existing) {
+		o.goalSeeded = true
+		o.reportGoal()
+		return models.OutcomePlanReady, false
+	}
+	reuse, err := o.useExistingDraft(ctx, existing, requested)
+	if err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not read your answer: %v\n", err)
+		return models.OutcomeInterrupted, true
+	}
+	if reuse {
+		o.goalSeeded = true
+		o.reportGoal()
+		return models.OutcomePlanReady, false
+	}
+	o.discardDraft()
+	return o.writeGoal()
+}
+
+// useExistingDraft asks whether to keep the draft already on disk instead of
+// replacing it with a plan for the newly requested goal.
+func (o *PlanOrchestrator) useExistingDraft(ctx context.Context, existing, requested string) (bool, error) {
+	question := fmt.Sprintf(
+		"%s already exists for a different goal.\n\nExisting goal: %s\nRequested goal: %s\n\nReuse the existing draft or start a new plan? [y/N]",
+		o.cfg.GoalFile, goalSummary(existing), goalSummary(requested))
+	for {
+		answer, err := o.prompter.Ask(ctx, models.ConfirmPrompt("Reuse existing draft?", question, true))
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes", "reuse", "keep", "existing", "old":
+			return true, nil
+		case "", "n", "no", "new", "start", "fresh", "restart", "discard", "replace":
+			return false, nil
+		default:
+			fmt.Fprintln(o.terminal, "determined: answer yes to reuse the draft or no to start a new plan")
+		}
+	}
+}
+
+func goalSummary(goal string) string {
+	return strings.Join(strings.Fields(goal), " ")
+}
+
+// discardDraft removes the plan artifacts derived from the previous goal so
+// the planning invocation starts a fresh plan for the newly requested goal.
+func (o *PlanOrchestrator) discardDraft() {
+	for _, path := range []string{
+		o.cfg.PlanFile, o.cfg.StepsFile, o.cfg.TestsFile, o.cfg.MilestonesFile,
+		o.cfg.AssessmentFile, o.cfg.QuestionsFile, o.cfg.AnswersFile, o.cfg.AnnotationFile,
+	} {
+		if path != "" {
+			o.files.Remove(path)
+		}
+	}
+	if o.cfg.DemoFile != "" {
+		o.files.Remove(o.cfg.DemoFile)
+	}
+	if o.status != nil {
+		o.status.SetDemo("")
+		o.status.SetPlan("")
+		o.status.SetTests("")
+		o.status.SetAssumptions("")
+		o.status.SetTaskSteps(nil)
+	}
 }
 
 func (o *PlanOrchestrator) writeGoal() (models.Outcome, bool) {

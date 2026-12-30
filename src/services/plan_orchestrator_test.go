@@ -1833,3 +1833,121 @@ func TestPlanRefineRelaysAssessorQuestionsInCreateMode(t *testing.T) {
 		t.Fatal("expected QUESTIONS.md cleared before the refine invocation")
 	}
 }
+
+func seedInvoiceDraft(fs *fakeFileStore) {
+	fs.Write("GOAL.md", "Show invoice totals\n")
+	fs.Write("PLAN.md", "invoice plan")
+	fs.Write("STEPS.md", "1. Show invoice totals")
+	fs.Write("TESTS.md", validTestsDoc)
+}
+
+func TestExistingDraftWithDifferentGoalAsksBeforeResuming(t *testing.T) {
+	fs := newFakeFileStore()
+	seedInvoiceDraft(fs)
+	cfg := planConfig(0)
+	cfg.Goal = "Export customer records"
+	cfg.MaxRefinePasses = 1
+	prompter := &fakePrompter{answers: []string{"new"}}
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1: // planning for the newly requested goal
+			fs.Write("PLAN.md", "export plan")
+			fs.Write("STEPS.md", "1. Export records")
+			fs.Write("TESTS.md", validTestsDoc)
+		case 2: // assessment of the new draft
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReady {
+		t.Fatalf("expected a ready plan for the new goal, got %v", outcome)
+	}
+	if len(prompter.asked) != 1 {
+		t.Fatalf("expected one draft-reuse question before planning, got %d: %q", len(prompter.asked), prompter.asked)
+	}
+	for _, want := range []string{
+		"GOAL.md already exists for a different goal",
+		"Show invoice totals",
+		"Export customer records",
+		"Reuse the existing draft or start a new plan?",
+	} {
+		if !strings.Contains(prompter.asked[0], want) {
+			t.Fatalf("draft-reuse question %q does not contain %q", prompter.asked[0], want)
+		}
+	}
+	if runner.calls != 2 || runner.prompt(1) != "plan" || runner.prompt(2) != "assess" {
+		t.Fatalf("expected plan then assess after starting a new plan, got %d call(s): %v", runner.calls, runner.invocations)
+	}
+	if fs.data["GOAL.md"] != "Export customer records\n" {
+		t.Fatalf("GOAL.md = %q, want the newly requested goal", fs.data["GOAL.md"])
+	}
+	if fs.data["PLAN.md"] != "export plan" {
+		t.Fatalf("PLAN.md = %q, want the new draft instead of the invoice draft", fs.data["PLAN.md"])
+	}
+}
+
+func TestExistingDraftWithDifferentGoalCanBeReused(t *testing.T) {
+	fs := newFakeFileStore()
+	seedInvoiceDraft(fs)
+	cfg := planConfig(0)
+	cfg.Goal = "Export customer records"
+	cfg.MaxRefinePasses = 1
+	prompter := &fakePrompter{answers: []string{"yes"}}
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		if call == 1 {
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReady {
+		t.Fatalf("expected the reused draft to finish ready, got %v", outcome)
+	}
+	if len(prompter.asked) != 1 || !strings.Contains(prompter.asked[0], "Reuse the existing draft or start a new plan?") {
+		t.Fatalf("expected the draft-reuse question, got %q", prompter.asked)
+	}
+	if runner.calls != 1 || runner.prompt(1) != "assess" {
+		t.Fatalf("expected the reused draft to go straight to assessment, got %d call(s): %v", runner.calls, runner.invocations)
+	}
+	if fs.data["GOAL.md"] != "Show invoice totals\n" || fs.data["PLAN.md"] != "invoice plan" {
+		t.Fatalf("reusing the old draft must keep GOAL.md and PLAN.md, got goal=%q plan=%q",
+			fs.data["GOAL.md"], fs.data["PLAN.md"])
+	}
+}
+
+func TestExistingDraftWithSameGoalResumesWithoutPrompt(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("GOAL.md", "build a todo CLI\n")
+	fs.Write("PLAN.md", "todo plan")
+	fs.Write("STEPS.md", "1. Build the CLI")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 1
+	prompter := &fakePrompter{}
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		if call == 1 {
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReady {
+		t.Fatalf("expected the matching draft to resume ready, got %v", outcome)
+	}
+	if len(prompter.asked) != 0 {
+		t.Fatalf("expected no prompt when the draft goal matches, got %q", prompter.asked)
+	}
+	if runner.calls != 1 || runner.prompt(1) != "assess" {
+		t.Fatalf("expected the matching draft to go straight to assessment, got %d call(s): %v", runner.calls, runner.invocations)
+	}
+}
