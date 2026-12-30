@@ -501,6 +501,72 @@ func TestRetryStartsAFreshTimingWindowAndRetainsExecutionHistory(t *testing.T) {
 	}
 }
 
+func TestRetryClearsPublishedExplanationAndQuizAndAllowsFreshExplainRequest(t *testing.T) {
+	clock := newSteppingClock(planStart())
+	service := implementReadyService(clock)
+
+	service.StartExecution()
+	clock.advance(time.Minute)
+	service.FinishExecution(false)
+
+	service.RequestExplain()
+	if phase := service.Snapshot().ExplainPhase; phase != models.ExplainPhaseRunning {
+		t.Fatalf("explainPhase after first request = %q, want running", phase)
+	}
+	select {
+	case <-service.ExplainSignal():
+	default:
+		t.Fatal("explain signal empty after first request")
+	}
+	service.StartExplanation()
+	service.SetExplanation("Only CSV headers existed after the first attempt.")
+	service.FinishExplanation(true)
+	questions := []models.QuizQuestion{{
+		Question:      "What existed after the first attempt?",
+		Choices:       []string{"CSV headers", "A parser", "A CLI", "Tests"},
+		CorrectIndex:  0,
+		Rationale:     "The explanation says only CSV headers existed.",
+		SourceSection: "CSV headers",
+	}}
+	service.StartQuiz()
+	service.SetQuiz(questions)
+	service.FinishQuiz(true)
+
+	if snapshot := service.Snapshot(); snapshot.ExplainPhase != models.ExplainPhaseSucceeded ||
+		snapshot.QuizPhase != models.QuizPhaseSucceeded || len(snapshot.Quiz) != 1 {
+		t.Fatalf("first attempt's published state = explain %q quiz %q content %+v, want explanation and quiz published",
+			snapshot.ExplainPhase, snapshot.QuizPhase, snapshot.Quiz)
+	}
+
+	service.RequestImplement()
+	service.StartExecution()
+	clock.advance(time.Minute)
+	service.FinishExecution(false)
+
+	snapshot := service.Snapshot()
+	if snapshot.ExecPhase != models.ExecPhaseFailed {
+		t.Fatalf("execPhase = %q, want failed after the second attempt", snapshot.ExecPhase)
+	}
+	if snapshot.Explanation != "" || snapshot.ExplainPhase != "" {
+		t.Errorf("retry kept stale explanation %q / phase %q, want both cleared",
+			snapshot.Explanation, snapshot.ExplainPhase)
+	}
+	if len(snapshot.Quiz) != 0 || snapshot.QuizPhase != "" {
+		t.Errorf("retry kept stale quiz %+v / phase %q, want both cleared",
+			snapshot.Quiz, snapshot.QuizPhase)
+	}
+
+	service.RequestExplain()
+	if phase := service.Snapshot().ExplainPhase; phase != models.ExplainPhaseRunning {
+		t.Fatalf("explainPhase after fresh request = %q, want running", phase)
+	}
+	select {
+	case <-service.ExplainSignal():
+	default:
+		t.Fatal("explain signal empty after a fresh request following the failed retry")
+	}
+}
+
 func TestPlanStatusServiceStreamsAutomaticExecutionWithoutImplementOffer(t *testing.T) {
 	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
 	service.Start()

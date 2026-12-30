@@ -500,7 +500,10 @@ func (s *PlanStatusService) ExplainSignal() <-chan struct{} {
 }
 
 // StartExecution records a fresh timing window for the execute loop while
-// retaining the cumulative execution log from prior attempts.
+// retaining the cumulative execution log from prior attempts. Any published
+// explanation and quiz describe the previous attempt's work, so they are
+// cleared: a retry must not present them as current or block a fresh
+// explanation request after it ends.
 func (s *PlanStatusService) StartExecution() {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
 		st.ExecPhase = models.ExecPhaseRunning
@@ -508,6 +511,10 @@ func (s *PlanStatusService) StartExecution() {
 		st.ExecEndedAt = time.Time{}
 		st.ExecStopReason = ""
 		st.ExecAdvice = ""
+		st.Explanation = ""
+		st.ExplainPhase = ""
+		st.Quiz = nil
+		st.QuizPhase = ""
 		return st
 	})
 }
