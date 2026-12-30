@@ -470,6 +470,72 @@ test("the tail window keeps only the newest 20 lines", () => {
   assert.equal(browser.run(`logViews.exec.bodies[0].children[19].textContent`), "line 30");
 });
 
+test("execution output does not empty the planning Log tab when it fills the tail", () => {
+  const browser = createPageEnvironment({ pathname: "/goal", hash: "" });
+  browser.run(`
+    globalThis.fetchUrls = [];
+    fetch = async (url) => {
+      fetchUrls.push(url);
+      return { ok: true, json: async () => ({ lines: [], nextSeq: 0, latestSeq: 0 }) };
+    };
+    window.innerHeight = 800;
+    document.body.scrollHeight = 120;
+    syncLogHeaders("plan", [
+      { at: "2026-07-24T10:00:00Z", message: "planning invocation" }
+    ]);
+    syncLogHeaders("exec", [
+      { at: "2026-07-24T10:00:00Z", message: "executing step 1", state: "running" }
+    ]);
+    appendTailBatch({ lines: [
+      { seq: 1, stream: "plan", entry: 0, text: "planning output\\n" },
+      ...Array.from({ length: 20 }, (_v, i) => ({
+        seq: i + 2, stream: "exec", entry: 0, text: "exec " + (i + 1) + "\\n",
+      })),
+    ] });
+    document.querySelectorAll("#tabs button")
+      .find((button) => button.dataset.tab === "log").listeners.click();
+  `);
+
+  assert.equal(browser.run(`document.getElementById("panel-log").classList.contains("active")`), true);
+  assert.equal(
+    browser.run(`logViews.plan.articles[0].children[0].children[2].textContent`),
+    "planning invocation",
+  );
+  assert.equal(browser.run(`logViews.plan.bodies[0].hidden`), false);
+  assert.equal(
+    browser.run(`logViews.plan.bodies[0].children.map((child) => child.textContent).join("|")`),
+    "planning output",
+  );
+  assert.equal(browser.run(`logViews.exec.bodies[0].children.length`), 20);
+  assert.equal(
+    browser.run(`fetchUrls.length`),
+    0,
+    "the retained planning line must not require a history or scroll request",
+  );
+});
+
+test("each log stream keeps its own bounded tail window", () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    syncLogHeaders("plan", [{ at: "2026-07-24T10:00:00Z", message: "planning" }]);
+    syncLogHeaders("exec", [
+      { at: "2026-07-24T10:00:00Z", message: "executing", state: "running" }
+    ]);
+    appendTailBatch({ lines: Array.from({ length: 25 }, (_v, i) =>
+      ({ seq: i + 1, stream: "plan", entry: 0, text: "plan " + (i + 1) + "\\n" })) });
+    appendTailBatch({ lines: Array.from({ length: 25 }, (_v, i) =>
+      ({ seq: i + 26, stream: "exec", entry: 0, text: "exec " + (i + 1) + "\\n" })) });
+  `);
+
+  assert.equal(browser.run(`logWindow.length`), 40);
+  assert.equal(browser.run(`logViews.plan.bodies[0].children.length`), 20);
+  assert.equal(browser.run(`logViews.plan.bodies[0].children[0].textContent`), "plan 6");
+  assert.equal(browser.run(`logViews.plan.bodies[0].children[19].textContent`), "plan 25");
+  assert.equal(browser.run(`logViews.exec.bodies[0].children.length`), 20);
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[0].textContent`), "exec 6");
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[19].textContent`), "exec 25");
+});
+
 test("paging backwards fetches 10 older lines, trims to 25, and suspends the tail", async () => {
   const browser = createPageEnvironment();
   const requested = await browser.run(`

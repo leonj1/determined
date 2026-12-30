@@ -1543,10 +1543,12 @@
     plan: logView("plan", "log", "panel-log"),
     exec: logView("exec", "exec-log", "panel-exec"),
   };
-  // The page keeps a bounded window of lines in the DOM. While tailing, the
-  // newest LOG_TAIL_LINES lines are shown and older ones drop off. Paging
-  // backwards fetches older lines and trims the newest end to
-  // LOG_SCROLLBACK_LINES, so the DOM never grows with the run's length.
+  // The page keeps a bounded window of lines in the DOM for each stream.
+  // While tailing, the newest LOG_TAIL_LINES lines of plan output and of
+  // execution output are shown independently, so one stream cannot evict the
+  // other. Paging backwards fetches older lines and trims the newest end of
+  // each stream to LOG_SCROLLBACK_LINES, so the DOM never grows with the
+  // run's length.
   const LOG_TAIL_LINES = 20;
   const LOG_SCROLLBACK_LINES = 25;
   let logWindow = [];
@@ -1919,8 +1921,8 @@
   }
 
   // renderLogWindow rebuilds both streams' entry bodies from the bounded
-  // window — at most LOG_SCROLLBACK_LINES plain-text nodes in total, so the
-  // cost per update is constant no matter how long the run has streamed.
+  // windows — at most LOG_SCROLLBACK_LINES plain-text nodes per stream, so
+  // the cost per update is constant no matter how long the run has streamed.
   function renderLogWindow() {
     renderStreamWindow("plan");
     renderStreamWindow("exec");
@@ -1963,14 +1965,19 @@
     return node;
   }
 
-  function oldestWindowSeq() {
-    for (const line of logWindow) if (line.seq) return line.seq;
-    return 0;
+  function oldestWindowSeq(stream) {
+    let oldest = 0;
+    for (const line of logWindow) {
+      if (!line.seq || (stream && line.stream !== stream)) continue;
+      if (!oldest || line.seq < oldest) oldest = line.seq;
+    }
+    return oldest;
   }
 
   function newestWindowSeq() {
-    for (let i = logWindow.length - 1; i >= 0; i--) if (logWindow[i].seq) return logWindow[i].seq;
-    return 0;
+    let newest = 0;
+    for (const line of logWindow) if (line.seq > newest) newest = line.seq;
+    return newest;
   }
 
   // appendTailBatch is the hot path while a tool streams: each new line is
@@ -1986,8 +1993,23 @@
     for (const line of batch.lines || []) {
       appendTailLine({ seq: line.seq, stream: line.stream, entry: line.entry, text: line.text });
     }
-    while (logWindow.length > LOG_TAIL_LINES) removeLogLine(logWindow.shift());
+    trimTailWindows();
     if (logAtBottom && logPanelActive()) window.scrollTo(0, document.body.scrollHeight);
+  }
+
+  // trimTailWindows bounds each stream independently to LOG_TAIL_LINES, so a
+  // burst of execution output cannot evict the planning stream (and vice
+  // versa) while tailing.
+  function trimTailWindows() {
+    for (const stream of Object.keys(logViews)) {
+      let excess = logWindow.filter((line) => line.stream === stream).length - LOG_TAIL_LINES;
+      for (let index = 0; index < logWindow.length && excess > 0;) {
+        if (logWindow[index].stream !== stream) { index++; continue; }
+        removeLogLine(logWindow[index]);
+        logWindow.splice(index, 1);
+        excess -= 1;
+      }
+    }
   }
 
   // appendTailLine adds one line to the window and its entry body. A body that
@@ -2011,9 +2033,14 @@
     if (body && !body.children.length) body.hidden = true;
   }
 
+  function activeLogStream() {
+    if (logViews.plan.panel.classList.contains("active")) return "plan";
+    if (logViews.exec.panel.classList.contains("active")) return "exec";
+    return "";
+  }
+
   function logPanelActive() {
-    return logViews.plan.panel.classList.contains("active") ||
-      logViews.exec.panel.classList.contains("active");
+    return activeLogStream() !== "";
   }
 
   function requestLogFetch() {
@@ -2067,7 +2094,7 @@
   }
 
   async function fetchOlderLogs() {
-    const oldest = oldestWindowSeq();
+    const oldest = oldestWindowSeq(activeLogStream());
     if (logBackFetchRunning || oldest <= 1) return;
     logBackFetchRunning = true;
     try {
@@ -2089,13 +2116,25 @@
       seq: line.seq, stream: line.stream, entry: line.entry, text: line.text,
     }));
     logWindow = older.concat(logWindow);
-    if (logWindow.length > LOG_SCROLLBACK_LINES) {
-      logWindow = logWindow.slice(0, LOG_SCROLLBACK_LINES);
-    }
+    trimScrollbackWindows();
     renderLogWindow();
     updateLogJump();
     // Step off the very top so the next upward gesture triggers another page.
     window.scrollTo(0, 80);
+  }
+
+  // trimScrollbackWindows caps each stream separately at LOG_SCROLLBACK_LINES,
+  // dropping that stream's newest lines first while the user pages backwards.
+  function trimScrollbackWindows() {
+    for (const stream of Object.keys(logViews)) {
+      let excess = logWindow.filter((line) => line.stream === stream).length - LOG_SCROLLBACK_LINES;
+      for (let index = logWindow.length - 1; index >= 0 && excess > 0; index--) {
+        if (logWindow[index].stream !== stream) continue;
+        removeLogLine(logWindow[index]);
+        logWindow.splice(index, 1);
+        excess -= 1;
+      }
+    }
   }
 
   function updateLogJump() {
