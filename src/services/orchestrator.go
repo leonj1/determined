@@ -557,10 +557,11 @@ func (o *Orchestrator) preIteration(ctx context.Context, deadline time.Time) (mo
 
 // checkCompletion decides whether the run is finished by parsing the steps
 // file. Checked boxes alone are not success: the run ends cleanly only when
-// every step is checked AND the whole-plan audit has recorded its approval as
-// STOP.md. With specialist gates enabled, an existing sentinel is discarded
-// so the current run performs those reviews before auditing. A STOP.md that
-// appears while unchecked steps remain is also deleted.
+// every step is checked, no specialist finding remains pending, AND the
+// whole-plan audit has recorded its approval as STOP.md. With specialist gates
+// enabled, an existing sentinel is discarded so the current run performs those
+// reviews before auditing. A STOP.md that appears while unchecked steps remain
+// or findings are unresolved is also deleted.
 func (o *Orchestrator) checkCompletion() (models.Outcome, bool) {
 	content, err := o.files.Read(o.cfg.StepsFile)
 	if err != nil {
@@ -568,6 +569,8 @@ func (o *Orchestrator) checkCompletion() (models.Outcome, bool) {
 	}
 	steps := ParseSteps(content)
 	switch {
+	case AllStepsComplete(steps) && o.hasPendingFindings():
+		o.deleteUnresolvedFindingStop()
 	case AllStepsComplete(steps):
 		if o.files.Exists(o.cfg.StopFile) {
 			return models.OutcomeStopped, true
@@ -609,6 +612,21 @@ func (o *Orchestrator) deletePrematureStop() {
 		o.cfg.StopFile)
 }
 
+// deleteUnresolvedFindingStop removes a STOP.md that would otherwise end the
+// run while a specialist finding still awaits its targeted RESOLVED re-check.
+func (o *Orchestrator) deleteUnresolvedFindingStop() {
+	if !o.files.Exists(o.cfg.StopFile) {
+		return
+	}
+	if err := o.files.Remove(o.cfg.StopFile); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not delete %s while review findings remain unresolved: %v\n", o.cfg.StopFile, err)
+		return
+	}
+	fmt.Fprintf(o.terminal,
+		"determined: warning: %s existed while review findings remain unresolved; deleted it and continuing\n",
+		o.cfg.StopFile)
+}
+
 // parsedSteps reads and parses the steps file. A read failure yields no
 // steps; the surrounding loop surfaces the failure itself on the next runOnce.
 func (o *Orchestrator) parsedSteps() []Step {
@@ -641,9 +659,10 @@ func (o *Orchestrator) stalledOut(completedBefore int) bool {
 }
 
 // runComplete reports whether the run's success condition holds: every step
-// checked and the whole-plan audit's STOP.md approval present.
+// checked, no finding still pending its RESOLVED re-check, and the whole-plan
+// audit's STOP.md approval present.
 func (o *Orchestrator) runComplete(steps []Step) bool {
-	return AllStepsComplete(steps) && o.files.Exists(o.cfg.StopFile)
+	return AllStepsComplete(steps) && !o.hasPendingFindings() && o.files.Exists(o.cfg.StopFile)
 }
 
 // stepOverran tracks how long the loop has been aiming at the same unchecked
