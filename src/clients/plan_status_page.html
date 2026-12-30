@@ -2125,64 +2125,75 @@
     return new Promise((resolve) => requestAnimationFrame(resolve));
   }
 
+  // renderSteps rebuilds every card on each status snapshot, so annotation
+  // controls are cached per unchanged step: an open form keeps its draft,
+  // focus, and in-flight send state across unrelated activity updates.
+  const stepAnnotationRoster = new Map();
+
   function renderSteps(steps) {
     const list = el("steps");
-    list.replaceChildren();
-    steps.forEach((step, index) => {
-      const card = document.createElement("article");
-      card.id = "step-" + (index + 1);
-      card.className = "step-card" + (step.completed ? " done" : "");
-
-      const head = document.createElement("div");
-      head.className = "step-head";
-      const num = document.createElement("span");
-      num.className = "step-num";
-      num.textContent = "Step " + (index + 1);
-      const badge = document.createElement("span");
-      badge.className = "badge " + (step.completed ? "done" : "pending");
-      badge.textContent = step.completed ? "✓ Done" : "Pending";
-      const controls = annotationControls("steps", () => stepTarget(step, index));
-      head.append(num, controls.button, badge);
-
-      const text = document.createElement("div");
-      text.className = "step-text doc";
-      if (looksLikeMarkdown(step.text)) text.innerHTML = markdownToHtml(step.text);
-      else { text.textContent = step.text; text.classList.add("plain"); }
-      card.append(head, text);
-
-      if (step.purpose) {
-        const purpose = document.createElement("div");
-        purpose.className = "purpose doc";
-        const label = document.createElement("strong");
-        label.textContent = "Purpose: ";
-        if (looksLikeMarkdown(step.purpose)) {
-          const body = document.createElement("span");
-          body.innerHTML = markdownToHtml(step.purpose);
-          purpose.append(label, body);
-        } else {
-          purpose.append(label, step.purpose);
-        }
-        card.append(purpose);
-      }
-
-      if (step.doneWhen) {
-        const doneWhen = document.createElement("div");
-        doneWhen.className = "done-when doc";
-        const label = document.createElement("strong");
-        label.textContent = "Done when: ";
-        if (looksLikeMarkdown(step.doneWhen)) {
-          const body = document.createElement("span");
-          body.innerHTML = markdownToHtml(step.doneWhen);
-          doneWhen.append(label, body);
-        } else {
-          doneWhen.append(label, step.doneWhen);
-        }
-        card.append(doneWhen);
-      }
-      card.append(controls.form);
-      list.append(card);
-    });
+    const activeKeys = new Set();
+    const cards = steps.map((step, index) => stepCard(step, index, activeKeys));
+    list.replaceChildren(...cards);
+    for (const key of [...stepAnnotationRoster.keys()]) {
+      if (!activeKeys.has(key)) stepAnnotationRoster.delete(key);
+    }
     el("no-steps").style.display = steps.length ? "none" : "block";
+  }
+
+  function stepCard(step, index, activeKeys) {
+    const card = document.createElement("article");
+    card.id = "step-" + (index + 1);
+    card.className = "step-card" + (step.completed ? " done" : "");
+
+    const head = document.createElement("div");
+    head.className = "step-head";
+    const num = document.createElement("span");
+    num.className = "step-num";
+    num.textContent = "Step " + (index + 1);
+    const badge = document.createElement("span");
+    badge.className = "badge " + (step.completed ? "done" : "pending");
+    badge.textContent = step.completed ? "✓ Done" : "Pending";
+    const controls = stepAnnotationControls(step, index, activeKeys);
+    head.append(num, controls.button, badge);
+
+    const text = document.createElement("div");
+    text.className = "step-text doc";
+    if (looksLikeMarkdown(step.text)) text.innerHTML = markdownToHtml(step.text);
+    else { text.textContent = step.text; text.classList.add("plain"); }
+    card.append(head, text);
+
+    appendStepDetail(card, "purpose", "Purpose: ", step.purpose);
+    appendStepDetail(card, "done-when", "Done when: ", step.doneWhen);
+    card.append(controls.form);
+    return card;
+  }
+
+  function appendStepDetail(card, className, labelText, detail) {
+    if (!detail) return;
+    const block = document.createElement("div");
+    block.className = className + " doc";
+    const label = document.createElement("strong");
+    label.textContent = labelText;
+    if (looksLikeMarkdown(detail)) {
+      const body = document.createElement("span");
+      body.innerHTML = markdownToHtml(detail);
+      block.append(label, body);
+    } else {
+      block.append(label, detail);
+    }
+    card.append(block);
+  }
+
+  function stepAnnotationControls(step, index, activeKeys) {
+    const key = index + "\n" + (step.text || "");
+    activeKeys.add(key);
+    let controls = stepAnnotationRoster.get(key);
+    if (!controls) {
+      controls = annotationControls("steps", () => stepTarget(step, index));
+      stepAnnotationRoster.set(key, controls);
+    }
+    return controls;
   }
 
   // stepTarget names one step for an annotation: its number plus the first
