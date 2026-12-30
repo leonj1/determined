@@ -56,6 +56,28 @@ type reviewWriteCloser struct{ io.Writer }
 
 func (reviewWriteCloser) Close() error { return nil }
 
+func TestMilestoneParserRejectsHeadingAfterTrailer(t *testing.T) {
+	content := "## Milestone 1: Widget\nGoal: Add the widget\nWorking state: widget.txt exists\nRisks retired: None\nDepends on: None\n\n## Open decisions\n\nNone.\n\n## Milestone 2: Add reporting\nGoal: Add a report\nWorking state: report.txt exists\nRisks retired: None\nDepends on: 1\n"
+	doc, err := ParseMilestones(content)
+	if err == nil {
+		t.Fatalf("expected error for milestone heading after trailer, got %d milestones", len(doc.Milestones))
+	}
+	if !strings.Contains(err.Error(), "## Milestone 2: Add reporting") {
+		t.Fatalf("error must name the misplaced heading, got %q", err.Error())
+	}
+}
+
+func TestMilestoneParserIgnoresFencedHeadingAfterTrailer(t *testing.T) {
+	content := "## Milestone 1: Widget\nGoal: Add the widget\nWorking state: widget.txt exists\nRisks retired: None\nDepends on: None\n\n## Open decisions\n\n```markdown\n## Milestone 2: example only\nGoal: not real\n```\n"
+	doc, err := ParseMilestones(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Milestones) != 1 {
+		t.Fatalf("expected one milestone, got %d", len(doc.Milestones))
+	}
+}
+
 func TestMilestoneParserIgnoresTrailerHeadingsInsideFences(t *testing.T) {
 	content := "# Milestones\n\n## Milestone 1: first\nGoal: ship first\nWorking state: works\nRisks retired: none\nDepends on: none\n```markdown\n## Not a trailer\n```\n\n## Milestone 2: second\nGoal: ship second\nWorking state: works too\nRisks retired: none\nDepends on: 1\n"
 	doc, err := ParseMilestones(content)

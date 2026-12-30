@@ -40,6 +40,9 @@ func ParseMilestones(content string) (MilestoneDocument, error) {
 		if trailerAt >= 0 {
 			end = start + trailerAt
 			block = content[start:end]
+			if i+1 < len(starts) {
+				return MilestoneDocument{}, fmt.Errorf("milestone heading %q appears after trailer section begins", headingLine(content[starts[i+1]:]))
+			}
 			doc.Trailer = content[end:]
 			starts = starts[:i+1]
 		}
@@ -73,6 +76,14 @@ func milestoneStarts(content string) []int {
 		offset += len(line)
 	}
 	return starts
+}
+
+// headingLine returns the trimmed first line of a milestone heading block.
+func headingLine(block string) string {
+	if i := strings.IndexByte(block, '\n'); i >= 0 {
+		block = block[:i]
+	}
+	return strings.TrimSpace(block)
 }
 
 // milestoneBlock separates the final milestone from document trailer sections.
