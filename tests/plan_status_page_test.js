@@ -675,6 +675,85 @@ test("sticky offsets follow the rendered header and progress heights", () => {
 });
 
 
+test("a BDD test keeps its scenario subheading and verdict on the BDD tab", () => {
+  const browser = createPageEnvironment();
+  const doc = [
+    "### Test 1: Export a receipt",
+    "**Type:** BDD",
+    "",
+    "#### Scenario",
+    "",
+    "```gherkin",
+    "Scenario: Export a receipt",
+    "  Given a saved receipt",
+    "  When I export it",
+    "  Then I download a PDF",
+    "```",
+    "",
+    "**Alignment:** aligned",
+  ].join("\n");
+  const tests = browser.run(`splitTests(${JSON.stringify(doc)})`);
+
+  assert.equal(tests.journey.length, 0, "the scenario must not become a Journey card");
+  assert.equal(tests.bdd.length, 1);
+  assert.match(tests.bdd[0], /#### Scenario/);
+  assert.match(tests.bdd[0], /Given a saved receipt/);
+  assert.match(tests.bdd[0], /\*\*Alignment:\*\* aligned/);
+});
+
+test("splitTests ignores numbered test headings inside fenced examples", () => {
+  const browser = createPageEnvironment();
+  const doc = [
+    "### Test 1: Export a receipt",
+    "**Type:** BDD",
+    "",
+    "#### Scenario",
+    "",
+    "```markdown",
+    "### Test 2: Example only",
+    "```",
+    "",
+    "**Alignment:** aligned",
+  ].join("\n");
+  const tests = browser.run(`splitTests(${JSON.stringify(doc)})`);
+
+  assert.equal(tests.journey.length, 0);
+  assert.equal(tests.bdd.length, 1, "a heading inside a fenced example must not split the test");
+  assert.match(tests.bdd[0], /### Test 2: Example only/);
+  assert.match(tests.bdd[0], /\*\*Alignment:\*\* aligned/);
+});
+
+test("a BDD scenario renders as one BDD card and no Journey card", () => {
+  const browser = createPageEnvironment({ pathname: "/tests/bdd", hash: "" });
+  const doc = [
+    "### Test 1: Export a receipt",
+    "**Type:** BDD",
+    "",
+    "#### Scenario",
+    "",
+    "```gherkin",
+    "Scenario: Export a receipt",
+    "  Given a saved receipt",
+    "  When I export it",
+    "  Then I download a PDF",
+    "```",
+    "",
+    "**Alignment:** aligned",
+  ].join("\n");
+  browser.run(`render({
+    git: { remote: "", branch: "" }, tool: {}, phase: "succeeded", goal: "", plan: "",
+    assumptions: "", tests: ${JSON.stringify(doc)}, taskSteps: [], log: [], steps: [],
+    pendingAnnotations: [], execLog: [], execPhase: "succeeded", explainPhase: "", quizPhase: "",
+  })`);
+
+  assert.equal(browser.registry.get("tests-bdd-doc").children.length, 1);
+  assert.equal(browser.registry.get("tests-journey-doc").children.length, 0);
+  const card = browser.registry.get("tests-bdd-doc").children[0].children[0].innerHTML;
+  assert(card.includes("Export a receipt"), card);
+  assert(card.includes("Given a saved receipt"), card);
+  assert(card.includes("Alignment"), card);
+});
+
 test("raw HTML is escaped and never passed through", () => {
   const browser = createPageEnvironment();
   const html = browser.run(`markdownToHtml("hello <b>x</b>")`);

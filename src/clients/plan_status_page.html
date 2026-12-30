@@ -1252,7 +1252,7 @@
   // TestsDocument.isJourney on the Go side — so each sub-tab shows only its kind.
   function splitTests(text) {
     if (!text) return { journey: "", bdd: "" };
-    const sections = text.split(/\n(?=#{2,4}\s)/);
+    const sections = splitTestSections(text);
     const journey = [], bdd = [], untyped = [];
     for (const section of sections) {
       const type = (section.match(/\*\*Type:\*\*\s*([^\n]+)/i) || [])[1] || "";
@@ -1269,6 +1269,35 @@
       journey: untyped.concat(journey),
       bdd: bdd,
     };
+  }
+
+  // Only numbered test headings start a section, and heading-like lines inside
+  // fenced examples never do, so each test's subheadings, Gherkin scenario, and
+  // alignment verdict stay on the same card.
+  function splitTestSections(text) {
+    const sections = [];
+    let start = 0;
+    let offset = 0;
+    let fence = null;
+    for (const line of text.split("\n")) {
+      const marker = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (fence) {
+        if (isClosingFence(line, marker, fence)) fence = null;
+      } else if (marker) {
+        fence = marker[1];
+      } else if (/^#{2,4}\s+Test\s+\d+/i.test(line)) {
+        if (offset > start) sections.push(text.slice(start, offset));
+        start = offset;
+      }
+      offset += line.length + 1;
+    }
+    if (start < text.length) sections.push(text.slice(start));
+    return sections;
+  }
+
+  function isClosingFence(line, marker, fence) {
+    return !!marker && marker[1][0] === fence[0] && marker[1].length >= fence.length &&
+      /^\s{0,3}(?:`{3,}|~{3,})\s*$/.test(line);
   }
 
   // Each test carries an "**Alignment:**" verdict judging it against the plan's
