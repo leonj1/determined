@@ -63,8 +63,20 @@ func TestCLIProcess(t *testing.T) {
 
 func runCLI(t *testing.T, args ...string) (int, string) {
 	t.Helper()
-	command := exec.Command(os.Args[0], "-test.run=^TestCLIProcess$")
-	command.Env = append(os.Environ(), cliArgsEnvironment+"="+strings.Join(args, "\t"))
+	return runCLIIn(t, "", nil, args...)
+}
+
+func runCLIIn(t *testing.T, dir string, env []string, args ...string) (int, string) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate test executable: %v", err)
+	}
+	command := exec.Command(executable, "-test.run=^TestCLIProcess$")
+	if dir != "" {
+		command.Dir = dir
+	}
+	command.Env = append(append(os.Environ(), env...), cliArgsEnvironment+"="+strings.Join(args, "\t"))
 	output, err := command.CombinedOutput()
 	if err == nil {
 		return 0, string(output)
@@ -170,6 +182,42 @@ func TestChatWithoutLiveSessionExitsOne(t *testing.T) {
 	code, output := runCLI(t, "-chat", "-m", "status")
 	if code != 1 || !strings.Contains(output, "no running interactive session found") {
 		t.Fatalf("code=%d output=%q, want no-session failure", code, output)
+	}
+}
+
+func TestPlainExecRejectsMilestonePlanWithChecklist(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	bin := t.TempDir()
+	fakePi := "#!/bin/sh\nprintf '%s\\n' 'VERDICT: SATISFIED'\n"
+	if err := os.WriteFile(filepath.Join(bin, "pi"), []byte(fakePi), 0o755); err != nil {
+		t.Fatalf("write fake pi: %v", err)
+	}
+	seed := map[string]string{
+		"PLAN.md": "# Receipts\n\n## Size\n**Size:** small\n**Why:** test fixture.\n",
+		"MILESTONES.md": "# Milestones\n\n" +
+			"## Milestone 1: receipt creation\nGoal: create a receipt\nWorking state: a receipt exists\nRisks retired: none\nDepends on: none\n\n" +
+			"## Milestone 2: receipt export\nGoal: export a receipt\nWorking state: a receipt can be exported\nRisks retired: none\nDepends on: 1\n",
+		"STEPS.md": "- [x] 1. Create receipt.\n  Purpose: create the receipt.\n  Done when: a receipt exists.\n",
+	}
+	for name, content := range seed {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+
+	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	code, output := runCLIIn(t, dir, []string{"HOME=" + home, "PATH=" + path},
+		"-exec", "-tool", "pi", "-specialized-reviews=false", "-git-checkpoint=false")
+
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; output:\n%s", code, output)
+	}
+	if !strings.Contains(output, "MILESTONES.md found; run with -milestones") {
+		t.Fatalf("output = %q, want milestone guard message", output)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "STOP.md")); !os.IsNotExist(err) {
+		t.Fatalf("plain -exec wrote STOP.md instead of stopping at the milestone guard: %v", err)
 	}
 }
 
