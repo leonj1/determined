@@ -322,13 +322,32 @@ func (o *CriteriaOrchestrator) runInvocation(
 	defer log.Close()
 	out := io.MultiWriter(o.terminal, log)
 	writeProgress(out, o.clock, progress)
-	if err := o.runner.Run(ctx, inv, out); err != nil {
+	runCtx, cancel := o.invocationContext(ctx)
+	defer cancel()
+	if err := o.runner.Run(runCtx, inv, out); err != nil {
 		if ctx.Err() != nil {
 			return models.OutcomeInterrupted, true
 		}
+		if runCtx.Err() == context.DeadlineExceeded {
+			fmt.Fprintf(o.terminal, "determined: tool invocation failed: timed out after %s\n",
+				o.cfg.MaxIterationDuration)
+			return models.OutcomeDroidFailed, true
+		}
+		fmt.Fprintf(o.terminal, "determined: tool invocation failed: %v\n", err)
 		return models.OutcomeDroidFailed, true
 	}
 	return models.OutcomeCriteriaReady, false // outcome ignored when stop is false
+}
+
+// invocationContext bounds a single draft invocation by cfg.MaxIterationDuration
+// so a hung tool cannot hold the criteria session open forever. The parent ctx
+// is inspected separately, so an expired invocation surfaces as a tool failure
+// rather than an interruption. A non-positive duration means unlimited.
+func (o *CriteriaOrchestrator) invocationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if o.cfg.MaxIterationDuration <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, o.cfg.MaxIterationDuration)
 }
 
 // deadline returns the instant the session must stop by, or the zero time

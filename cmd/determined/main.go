@@ -171,7 +171,7 @@ func main() {
 	var outcome models.Outcome
 	proceed := true
 	if *criteria {
-		outcome = runCriteria(ctx, selected, *budget, clock, logs)
+		outcome = runCriteria(ctx, selected, *budget, *maxIterationDuration, clock, logs)
 		proceed = criteriaAllowsContinuation(outcome) &&
 			operationRequested(*plan != "", *reviewPlan, *exec, false)
 	}
@@ -861,13 +861,14 @@ func dismissalChannel() <-chan struct{} {
 
 // runCriteria runs the attended criteria session, capturing user-approved BDD
 // journey tests in CRITERIA.md for planning and the final audit to enforce.
-func runCriteria(ctx context.Context, tool models.Tool, budget time.Duration, clock services.Clock, logs services.LogSink) models.Outcome {
+func runCriteria(ctx context.Context, tool models.Tool, budget, maxIterationDuration time.Duration, clock services.Clock, logs services.LogSink) models.Outcome {
 	cfg := models.CriteriaConfig{
-		Invocation:   tool.Invocation(services.CriteriaPrompt()),
-		Budget:       budget,
-		CriteriaFile: "CRITERIA.md",
-		RequestFile:  "CRITERIA_REQUEST.md",
-		DraftFile:    "CRITERIA_DRAFT.md",
+		Invocation:           tool.Invocation(services.CriteriaPrompt()),
+		Budget:               budget,
+		MaxIterationDuration: maxIterationDuration,
+		CriteriaFile:         "CRITERIA.md",
+		RequestFile:          "CRITERIA_REQUEST.md",
+		DraftFile:            "CRITERIA_DRAFT.md",
 	}
 	orchestrator := services.NewCriteriaOrchestrator(
 		clients.NewExecCommandRunner(),

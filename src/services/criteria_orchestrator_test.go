@@ -1,7 +1,9 @@
 package services_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -263,6 +265,97 @@ func TestSessionEndsWhenBudgetExpires(t *testing.T) {
 	}
 	if !strings.Contains(fs.data["CRITERIA.md"], "## Test 1") {
 		t.Fatalf("expected the already-accepted test to survive the budget stop, got:\n%s", fs.data["CRITERIA.md"])
+	}
+}
+
+// blockingCriteriaRunner stands in for a tool that never returns: it blocks
+// until its invocation context is done, recording whether a deadline bounded
+// it. The fallback prevents an unbounded wait when no timeout is applied.
+type blockingCriteriaRunner struct {
+	calls       int
+	sawDeadline bool
+	ctxErr      error
+}
+
+func (r *blockingCriteriaRunner) Run(ctx context.Context, _ models.Invocation, _ io.Writer) error {
+	r.calls++
+	_, r.sawDeadline = ctx.Deadline()
+	select {
+	case <-ctx.Done():
+		r.ctxErr = ctx.Err()
+		return ctx.Err()
+	case <-time.After(2 * time.Second):
+		r.ctxErr = errors.New("invocation was not cancelled")
+		return r.ctxErr
+	}
+}
+
+func TestBlockedCriteriaDraftInvocationTimesOutAsToolFailure(t *testing.T) {
+	fs := newFakeFileStore()
+	prompter := &fakePrompter{answers: []string{"login journey", "e"}}
+	cfg := criteriaConfig(0)
+	cfg.MaxIterationDuration = 10 * time.Millisecond
+	runner := &blockingCriteriaRunner{}
+	var terminal bytes.Buffer
+	o := services.NewCriteriaOrchestrator(
+		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeDroidFailed || outcome.ExitCode() != 1 {
+		t.Fatalf("expected a timed-out draft to be a tool failure (exit 1), got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 1 {
+		t.Fatalf("expected the session to stop after the expired invocation (1 run), got %d", runner.calls)
+	}
+	if !runner.sawDeadline {
+		t.Fatal("expected the draft invocation context to carry the configured timeout")
+	}
+	if runner.ctxErr != context.DeadlineExceeded {
+		t.Fatalf("expected the blocked invocation to be cancelled by its timeout, got %v", runner.ctxErr)
+	}
+	if fs.Exists("CRITERIA.md") {
+		t.Fatal("expected no criteria saved after a timed-out draft invocation")
+	}
+	if !strings.Contains(terminal.String(), "tool invocation failed") ||
+		!strings.Contains(terminal.String(), "timed out") {
+		t.Fatalf("expected the expired invocation reported as a timed-out tool failure, got:\n%s", terminal.String())
+	}
+}
+
+// slowDraftRunner records whether each invocation was given a deadline, then
+// completes a draft after a short delay.
+type slowDraftRunner struct {
+	fs       *fakeFileStore
+	deadline []bool
+}
+
+func (r *slowDraftRunner) Run(ctx context.Context, _ models.Invocation, _ io.Writer) error {
+	_, bounded := ctx.Deadline()
+	r.deadline = append(r.deadline, bounded)
+	time.Sleep(15 * time.Millisecond)
+	return r.fs.Write("CRITERIA_DRAFT.md", "Feature: unlimited draft\n")
+}
+
+func TestZeroMaxIterationDurationLeavesDraftInvocationUnlimited(t *testing.T) {
+	fs := newFakeFileStore()
+	prompter := &fakePrompter{answers: []string{"login journey", "e"}}
+	cfg := criteriaConfig(0)
+	cfg.MaxIterationDuration = 0
+	runner := &slowDraftRunner{fs: fs}
+	o := services.NewCriteriaOrchestrator(
+		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaReady || outcome.ExitCode() != 0 {
+		t.Fatalf("expected an unlimited draft invocation to complete normally, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if len(runner.deadline) != 1 || runner.deadline[0] {
+		t.Fatalf("expected no deadline for the unlimited setting, got %v", runner.deadline)
+	}
+	if !strings.Contains(fs.data["CRITERIA.md"], "Feature: unlimited draft") {
+		t.Fatalf("expected the completed draft recorded in CRITERIA.md, got:\n%s", fs.data["CRITERIA.md"])
 	}
 }
 

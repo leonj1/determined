@@ -9,6 +9,9 @@ import "time"
 type CriteriaConfig struct {
 	Invocation Invocation    // drafts or revises one BDD test (print mode)
 	Budget     time.Duration // wall-clock budget; 0 means unlimited
+	// MaxIterationDuration bounds a single draft invocation; one that runs
+	// longer is killed and reported as a tool failure. 0 means unlimited.
+	MaxIterationDuration time.Duration
 
 	CriteriaFile string // accepted BDD tests (CRITERIA.md)
 	RequestFile  string // journey description plus revision notes (CRITERIA_REQUEST.md)
