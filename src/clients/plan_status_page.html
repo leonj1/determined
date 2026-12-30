@@ -728,17 +728,21 @@
 
   function submitPrompt(answer) {
     if (promptPending || activePromptId === null) return;
+    // Results belong to the prompt that sent this request. A delayed failure
+    // must not unlock or error a newer prompt that is already on screen.
+    const promptId = activePromptId;
     promptLock(true);
     el("prompt-status").hidden = true;
     fetch("/prompt/respond", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...sessionHeaders },
-      body: JSON.stringify({ id: activePromptId, answer }),
+      body: JSON.stringify({ id: promptId, answer }),
     }).then((response) => {
-      if (response.ok) return;
+      if (activePromptId !== promptId || response.ok) return;
       promptLock(false);
       promptError("Could not submit response (" + response.status + "). Try again.");
     }, () => {
+      if (activePromptId !== promptId) return;
       promptLock(false);
       promptError("Could not reach the server. Try again.");
     });

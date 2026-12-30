@@ -208,6 +208,76 @@ test("fixed prompt choices submit stable values and close only after snapshot cl
   assert(!browser.registry.get("prompt-modal").classList.contains("open"));
 });
 
+test("a delayed prompt failure does not unlock or error the next submitted prompt", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.promptRequests = [];
+    fetch = (path, options) => new Promise((resolve, reject) => {
+      promptRequests.push({ path, options, resolve, reject });
+    });
+    renderPromptModal({ id: 41, title: "First", body: "Answer", kind: "text", allowEmpty: false, choices: [] });
+    document.getElementById("prompt-text").value = "first answer";
+    document.getElementById("prompt-send").listeners.click();
+  `);
+  assert.equal(browser.run(`promptRequests.length`), 1);
+  assert.equal(browser.run(`promptRequests[0].options.body`), '{"id":41,"answer":"first answer"}');
+
+  browser.run(`
+    renderPromptModal({ id: 42, title: "Second", body: "Answer", kind: "text", allowEmpty: false, choices: [] });
+    document.getElementById("prompt-text").value = "second answer";
+    document.getElementById("prompt-send").listeners.click();
+  `);
+  assert.equal(browser.run(`promptRequests.length`), 2);
+  assert.equal(browser.run(`promptRequests[1].options.body`), '{"id":42,"answer":"second answer"}');
+  assert.equal(browser.registry.get("prompt-send").disabled, true);
+
+  browser.run(`promptRequests[0].resolve({ ok: false, status: 409 })`);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(browser.registry.get("prompt-status").hidden, true,
+    "a stale failure must not show an error on the current prompt");
+  assert.equal(browser.registry.get("prompt-send").disabled, true,
+    "the current prompt must stay locked while its own request is in flight");
+  browser.registry.get("prompt-send").listeners.click();
+  assert.equal(browser.run(`promptRequests.length`), 2,
+    "a stale failure must not re-enable the current prompt for a second submit");
+
+  browser.run(`promptRequests[1].resolve({ ok: false, status: 409 })`);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(browser.registry.get("prompt-status").hidden, false,
+    "the current prompt's own failure still reports an error");
+  assert.equal(browser.registry.get("prompt-send").disabled, false,
+    "the current prompt's own failure still unlocks it for retry");
+});
+
+test("a dropped prompt connection does not unlock the next submitted prompt", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.promptRequests = [];
+    fetch = (path, options) => new Promise((resolve, reject) => {
+      promptRequests.push({ path, options, resolve, reject });
+    });
+    renderPromptModal({ id: 41, title: "First", body: "Answer", kind: "text", allowEmpty: false, choices: [] });
+    document.getElementById("prompt-text").value = "first answer";
+    document.getElementById("prompt-send").listeners.click();
+    renderPromptModal({ id: 42, title: "Second", body: "Answer", kind: "text", allowEmpty: false, choices: [] });
+    document.getElementById("prompt-text").value = "second answer";
+    document.getElementById("prompt-send").listeners.click();
+  `);
+  assert.equal(browser.run(`promptRequests.length`), 2);
+
+  browser.run(`promptRequests[0].reject(new TypeError("connection dropped"))`);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(browser.registry.get("prompt-status").hidden, true,
+    "a stale dropped connection must not show an error on the current prompt");
+  assert.equal(browser.registry.get("prompt-send").disabled, true,
+    "the current prompt must stay locked while its own request is in flight");
+  browser.registry.get("prompt-send").listeners.click();
+  assert.equal(browser.run(`promptRequests.length`), 2,
+    "a stale dropped connection must not re-enable the current prompt for a second submit");
+});
+
 test("heading ids use the requested document anchor contract", () => {
   const browser = createPageEnvironment();
   const plain = browser.run(`markdownToHtml("## Widget behavior")`);
