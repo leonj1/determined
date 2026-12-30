@@ -89,6 +89,39 @@ func TestUnknownAlignmentWordDoesNotCountAsAVerdict(t *testing.T) {
 	}
 }
 
+func TestAlignmentVerdictInsideFencedExampleDoesNotCount(t *testing.T) {
+	doc := services.NewTestsDocument(
+		"### Test 1: signup journey\n**Type:** Journey\n" +
+			"```mermaid\nsequenceDiagram\nUser->>App: signup\n```\n" +
+			"Example of the metadata format:\n" +
+			"```markdown\n**Alignment:** aligned\n```\n")
+
+	missing := doc.TestsMissingAlignment()
+
+	if len(missing) != 1 || missing[0] != "### Test 1: signup journey" {
+		t.Fatalf("missing = %v, want the test — its only verdict is inside the example fence", missing)
+	}
+}
+
+func TestRealMisalignedVerdictAfterFencedExampleIsReported(t *testing.T) {
+	doc := services.NewTestsDocument(
+		"### Test 1: signup journey\n**Type:** Journey\n" +
+			"```markdown\n**Alignment:** aligned\n**Alignment note:** copied from the example\n```\n" +
+			"**Alignment:** misaligned\n" +
+			"**Alignment note:** exercises billing, not the signup goal\n")
+
+	if missing := doc.TestsMissingAlignment(); len(missing) != 0 {
+		t.Fatalf("missing = %v, want none — the real verdict is outside the example", missing)
+	}
+	misaligned := doc.MisalignedTests()
+	if len(misaligned) != 1 || misaligned[0].Heading != "### Test 1: signup journey" {
+		t.Fatalf("misaligned = %v, want the real misaligned verdict", misaligned)
+	}
+	if misaligned[0].Note != "exercises billing, not the signup goal" {
+		t.Fatalf("note = %q, want the real alignment note", misaligned[0].Note)
+	}
+}
+
 func TestEmptyDocumentHasNoJourneyTests(t *testing.T) {
 	if missing := services.NewTestsDocument("").JourneyTestsMissingDiagrams(); len(missing) != 0 {
 		t.Fatalf("missing = %v, want none", missing)

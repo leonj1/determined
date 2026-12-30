@@ -675,6 +675,28 @@ test("sticky offsets follow the rendered header and progress heights", () => {
 });
 
 
+test("verdicts inside fenced examples do not color a test card", () => {
+  const browser = createPageEnvironment();
+  const exampleOnly = "### Test 1: example only\n**Type:** Journey\n" +
+    "```markdown\n**Alignment:** aligned\n**Alignment note:** copied example\n```\n";
+  const realMisaligned = "### Test 2: real verdict\n**Type:** Journey\n" +
+    "```markdown\n**Alignment:** aligned\n**Alignment note:** copied example\n```\n" +
+    "**Alignment:** misaligned\n**Alignment note:** exercises billing, not signup\n";
+  browser.run(
+    'renderTests(document.getElementById("tests-journey-doc"), ' +
+    JSON.stringify([exampleOnly, realMisaligned]) + ', "none")'
+  );
+
+  const cards = browser.registry.get("tests-journey-doc").children;
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].className, "test-card");
+  assert.equal(cards[0].children.length, 1);
+  assert.equal(cards[1].className, "test-card align-misaligned");
+  assert.equal(cards[1].children.length, 2);
+  assert.match(cards[1].children[1].textContent, /exercises billing, not signup/);
+  assert.doesNotMatch(cards[1].children[1].textContent, /copied example/);
+});
+
 test("raw HTML is escaped and never passed through", () => {
   const browser = createPageEnvironment();
   const html = browser.run(`markdownToHtml("hello <b>x</b>")`);

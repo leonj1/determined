@@ -62,7 +62,7 @@ func (d TestsDocument) JourneyTestsMissingDiagrams() []string {
 func (d TestsDocument) TestsMissingAlignment() []string {
 	missing := []string{}
 	for _, section := range d.sections() {
-		if alignmentLinePattern.MatchString(section) {
+		if alignmentLinePattern.MatchString(stripFencedBlocks(section)) {
 			continue
 		}
 		missing = append(missing, strings.SplitN(strings.TrimSpace(section), "\n", 2)[0])
@@ -83,13 +83,14 @@ type MisalignedTest struct {
 func (d TestsDocument) MisalignedTests() []MisalignedTest {
 	misaligned := []MisalignedTest{}
 	for _, section := range d.sections() {
-		match := alignmentLinePattern.FindStringSubmatch(section)
+		visible := stripFencedBlocks(section)
+		match := alignmentLinePattern.FindStringSubmatch(visible)
 		if match == nil || !strings.EqualFold(match[1], "misaligned") {
 			continue
 		}
 		misaligned = append(misaligned, MisalignedTest{
 			Heading: strings.SplitN(strings.TrimSpace(section), "\n", 2)[0],
-			Note:    d.alignmentNote(section),
+			Note:    d.alignmentNote(visible),
 		})
 	}
 	return misaligned
@@ -102,6 +103,75 @@ func (d TestsDocument) alignmentNote(section string) string {
 		return ""
 	}
 	return strings.TrimSpace(match[1])
+}
+
+// stripFencedBlocks removes fenced code content so metadata examples inside
+// fences are never mistaken for real document metadata. Opening and closing
+// fences follow CommonMark: up to three leading spaces and a run of at least
+// three backticks or tildes, closed by a matching run at least as long.
+func stripFencedBlocks(content string) string {
+	lines := strings.Split(content, "\n")
+	kept := make([]string, 0, len(lines))
+	var fenceChar byte
+	fenceLen := 0
+	for _, line := range lines {
+		if fenceLen == 0 {
+			if ch, length, ok := opensFence(line); ok {
+				fenceChar, fenceLen = ch, length
+				continue
+			}
+			kept = append(kept, line)
+			continue
+		}
+		if closesFence(line, fenceChar, fenceLen) {
+			fenceLen = 0
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+func opensFence(line string) (byte, int, bool) {
+	indent := 0
+	for indent < len(line) && indent < 4 && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) {
+		return 0, 0, false
+	}
+	rest := line[indent:]
+	if rest[0] != '`' && rest[0] != '~' {
+		return 0, 0, false
+	}
+	run := 0
+	for run < len(rest) && rest[run] == rest[0] {
+		run++
+	}
+	if run < 3 {
+		return 0, 0, false
+	}
+	if rest[0] == '`' && strings.ContainsRune(rest[run:], '`') {
+		return 0, 0, false
+	}
+	return rest[0], run, true
+}
+
+func closesFence(line string, fenceChar byte, fenceLen int) bool {
+	indent := 0
+	for indent < len(line) && indent < 4 && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) {
+		return false
+	}
+	rest := line[indent:]
+	run := 0
+	for run < len(rest) && rest[run] == fenceChar {
+		run++
+	}
+	if run < fenceLen {
+		return false
+	}
+	return strings.Trim(rest[run:], " \t\r") == ""
 }
 
 // sections splits the document at each `### Test N` heading, dropping any
