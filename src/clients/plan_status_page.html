@@ -399,6 +399,12 @@
   aside#activity time { display: block; color: var(--text-muted); font-size: 0.75rem; font-weight: 400; line-height: 1.4; font-variant-numeric: tabular-nums; }
   #disconnected { display: none; color: #e5484d; font-size: 0.85rem; }
   #disconnected.on { display: block; }
+  #action-error {
+    display: none; padding: 0.7rem 0.8rem; border: 1px solid #e5484d;
+    border-left: 3px solid #e5484d; border-radius: 8px;
+    background: var(--bg-muted); color: #e5484d; font-size: 0.85rem;
+  }
+  #action-error.on { display: block; }
   .annotate-btn {
     appearance: none; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
     padding: 0.2rem 0.55rem; font-size: 0.75rem; font-weight: 600; line-height: 1.4;
@@ -585,6 +591,7 @@
 <main>
   <div id="content">
     <div id="disconnected">Connection lost — the determined process may have exited.</div>
+    <div id="action-error" role="alert"></div>
     <section class="panel active" id="panel-goal">
       <div class="panel-head" id="goal-head"><h2 class="panel-title">Goal</h2></div>
       <div id="goal" class="doc empty">Not written yet.</div>
@@ -1426,24 +1433,50 @@
     }
   }
 
+  function showActionError(text) {
+    const node = el("action-error");
+    node.textContent = text;
+    node.classList.toggle("on", !!text);
+  }
+
+  function actionFailureMessage(label, response) {
+    const status = response && response.status ? " (" + response.status + ")" : "";
+    return "Could not " + label + status + ". Try again.";
+  }
+
+  // Both start buttons lock while their POST is open and only leave the
+  // current tab after the session accepts the request. Rejected responses and
+  // network failures stay where the user is and re-enable the button so a
+  // transient failure never strands the action until reload.
+  async function startPlanAction(path, button, tab, label) {
+    if (button.disabled) return;
+    button.disabled = true;
+    showActionError("");
+    try {
+      const response = await fetch(path, { method: "POST", headers: sessionHeaders });
+      if (!response || !response.ok) {
+        showActionError(actionFailureMessage(label, response));
+        return;
+      }
+      history.pushState(null, "", "/" + tab);
+      selectTab(tab);
+    } catch (_error) {
+      showActionError("Could not reach the server. Try again.");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   // The Implement button posts one execution request and jumps to the
-  // Execution tab, where the run streams in.
+  // Execution tab once the session accepts it.
   el("implement").addEventListener("click", () => {
-    fetch("/implement", { method: "POST", headers: sessionHeaders }).then(() => {
-      history.pushState(null, "", "/exec");
-      selectTab("exec");
-    });
+    startPlanAction("/implement", el("implement"), "exec", "start implementation");
   });
 
   // The Generate Explanation button posts one explanation request, then
-  // jumps to the Explanation tab once generation starts.
+  // jumps to the Explanation tab once the session accepts it.
   el("explain-button").addEventListener("click", () => {
-    el("explain-button").disabled = true;
-    fetch("/explain/start", { method: "POST", headers: sessionHeaders }).then(() => {
-      history.pushState(null, "", "/explain");
-      selectTab("explain");
-      el("explain-button").disabled = false;
-    });
+    startPlanAction("/explain/start", el("explain-button"), "explain", "start explanation");
   });
 
   // The header's stopped flag jumps to the Execution tab, where the stuck-run

@@ -83,12 +83,16 @@ func (f *fakeAnnotationSink) SubmitAnnotation(a models.Annotation) {
 	f.annotations = append(f.annotations, a)
 }
 
-// fakeImplementSink counts execution requests the server accepts.
+// fakeImplementSink counts execution requests and reports a scripted verdict.
 type fakeImplementSink struct {
 	requests int
+	reject   bool
 }
 
-func (f *fakeImplementSink) RequestImplement() { f.requests++ }
+func (f *fakeImplementSink) RequestImplement() bool {
+	f.requests++
+	return !f.reject
+}
 
 // serverClock is a fixed fake clock for deterministic annotation stamps.
 type serverClock struct{ t time.Time }
@@ -582,6 +586,45 @@ func TestPlanStatusServerAcceptsImplementRequest(t *testing.T) {
 	}
 	if implement.requests != 1 {
 		t.Errorf("implement requests = %d, want exactly 1", implement.requests)
+	}
+}
+
+func TestPlanStatusServerReturnsConflictForSessionRejectedStarts(t *testing.T) {
+	clock := newSteppingClock(planStart())
+	service := newTestPlanStatusService(clock, models.GitContext{}, models.ToolIdentity{})
+	server := clients.NewPlanStatusServer(service, service, service, clock).WithExplainSink(service)
+	if err := server.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer shutdown(t, server)
+
+	if code := postStatus(t, server, "implement"); code != http.StatusConflict {
+		t.Fatalf("unoffered implement status = %d, want 409", code)
+	}
+	if code := postStatus(t, server, "explain/start"); code != http.StatusConflict {
+		t.Fatalf("premature explain status = %d, want 409", code)
+	}
+	if snapshot := service.Snapshot(); snapshot.ExecPhase != "" || snapshot.ExplainPhase != "" {
+		t.Fatalf("rejected requests changed state: exec=%q explain=%q", snapshot.ExecPhase, snapshot.ExplainPhase)
+	}
+
+	service.Start()
+	service.Finish(true)
+	service.OfferImplement()
+	if code := postStatus(t, server, "implement"); code != http.StatusAccepted {
+		t.Fatalf("offered implement status = %d, want 202", code)
+	}
+	if phase := service.Snapshot().ExecPhase; phase != models.ExecPhaseRequested {
+		t.Fatalf("execPhase = %q, want requested after acceptance", phase)
+	}
+
+	service.StartExecution()
+	service.FinishExecution(true)
+	if code := postStatus(t, server, "explain/start"); code != http.StatusAccepted {
+		t.Fatalf("ready explain status = %d, want 202", code)
+	}
+	if phase := service.Snapshot().ExplainPhase; phase != models.ExplainPhaseRunning {
+		t.Fatalf("explainPhase = %q, want running after acceptance", phase)
 	}
 }
 

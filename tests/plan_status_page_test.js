@@ -559,6 +559,103 @@ test("failed execution restores Implement without allowing successful or running
   assert.equal(visible(""), true);
 });
 
+test("a stale Implement request stays on the page and shows the conflict", async () => {
+  const browser = createPageEnvironment({ pathname: "/goal", hash: "" });
+  browser.run(`
+    fetch = () => Promise.resolve({ ok: false, status: 409 });
+    render({
+      git: {}, tool: {}, phase: "succeeded", goal: "Goal", plan: "Plan", tests: "Tests",
+      taskSteps: [], log: [], steps: [], pendingAnnotations: [], execLog: [],
+      execPhase: "", explainPhase: "", quizPhase: "", implementOffered: true,
+    });
+  `);
+  assert.equal(browser.registry.get("implement").classList.contains("on"), true);
+
+  browser.registry.get("implement").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(browser.historyCalls.length, 0, "a rejected request must not change tabs");
+  assert.equal(browser.registry.get("panel-goal").classList.contains("active"), true);
+  assert.equal(browser.registry.get("panel-exec").classList.contains("active"), false);
+  const error = browser.registry.get("action-error");
+  assert.equal(error.classList.contains("on"), true);
+  assert.match(error.textContent, /409/);
+  assert.equal(browser.registry.get("implement").disabled, false);
+});
+
+test("a rejected explanation request stays put and remains retryable", async () => {
+  const browser = createPageEnvironment({ pathname: "/exec", hash: "" });
+  browser.run(`
+    fetch = () => Promise.resolve({ ok: false, status: 503 });
+    render({
+      git: {}, tool: {}, phase: "succeeded", goal: "Goal", plan: "Plan", tests: "Tests",
+      taskSteps: [], log: [], steps: [], pendingAnnotations: [], execLog: [],
+      execPhase: "succeeded", execStartedAt: "2026-07-20T10:00:00Z",
+      execEndedAt: "2026-07-20T10:05:00Z", explainPhase: "", quizPhase: "",
+    });
+  `);
+  assert.equal(browser.registry.get("explain-button").classList.contains("on"), true);
+
+  browser.registry.get("explain-button").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(browser.historyCalls.length, 0, "a rejected request must not switch tabs");
+  assert.equal(browser.registry.get("panel-exec").classList.contains("active"), true);
+  assert.equal(browser.registry.get("panel-explain").classList.contains("active"), false);
+  const error = browser.registry.get("action-error");
+  assert.equal(error.classList.contains("on"), true);
+  assert.match(error.textContent, /503/);
+  assert.equal(browser.registry.get("explain-button").disabled, false);
+});
+
+test("a network failure leaves Generate Explanation enabled for retry", async () => {
+  const browser = createPageEnvironment({ pathname: "/exec", hash: "" });
+  browser.run(`
+    fetch = () => Promise.reject(new Error("offline"));
+    render({
+      git: {}, tool: {}, phase: "succeeded", goal: "Goal", plan: "Plan", tests: "Tests",
+      taskSteps: [], log: [], steps: [], pendingAnnotations: [], execLog: [],
+      execPhase: "succeeded", execStartedAt: "2026-07-20T10:00:00Z",
+      execEndedAt: "2026-07-20T10:05:00Z", explainPhase: "", quizPhase: "",
+    });
+  `);
+  const button = browser.registry.get("explain-button");
+
+  button.listeners.click();
+  assert.equal(button.disabled, true, "the button locks while its request is in flight");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(button.disabled, false, "a network failure must not strand the button disabled");
+  assert.equal(browser.historyCalls.length, 0);
+  assert.equal(browser.registry.get("panel-exec").classList.contains("active"), true);
+  const error = browser.registry.get("action-error");
+  assert.equal(error.classList.contains("on"), true);
+  assert.match(error.textContent, /reach the server/i);
+});
+
+test("accepted start requests switch to their destination tabs", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.fetchPaths = [];
+    fetch = (path) => {
+      fetchPaths.push(path);
+      return Promise.resolve({ ok: true, status: 202 });
+    };
+  `);
+
+  browser.registry.get("implement").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(browser.historyCalls.at(-1), "/exec");
+  assert.equal(browser.registry.get("panel-exec").classList.contains("active"), true);
+
+  browser.registry.get("explain-button").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(browser.historyCalls.at(-1), "/explain");
+  assert.equal(browser.registry.get("panel-explain").classList.contains("active"), true);
+  assert.equal(browser.run(`JSON.stringify(fetchPaths)`), '["/implement","/explain/start"]');
+  assert.equal(browser.registry.get("action-error").classList.contains("on"), false);
+});
+
 test("the Plan tab renders a generated demo in a network-isolated frame", () => {
   const browser = createPageEnvironment();
   browser.run(`renderDemo("<!doctype html><button>Try it</button>")`);
