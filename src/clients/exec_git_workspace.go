@@ -3,6 +3,7 @@ package clients
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -28,6 +29,23 @@ func (ExecGitWorkspace) CurrentBranch(ctx context.Context) (models.BranchName, e
 func (ExecGitWorkspace) Head(ctx context.Context) (models.CommitSHA, error) {
 	out, err := gitOutput(ctx, "rev-parse", "HEAD")
 	return models.CommitSHA(out), err
+}
+
+// IsAncestor reports whether ancestor is reachable from descendant.
+func (ExecGitWorkspace) IsAncestor(ctx context.Context, ancestor, descendant models.CommitSHA) (bool, error) {
+	args := []string{"merge-base", "--is-ancestor", string(ancestor), string(descendant)}
+	var errOut bytes.Buffer
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, gitError(args, errOut.String(), err)
 }
 
 // CreateBranch creates the named branch at HEAD and switches to it.
