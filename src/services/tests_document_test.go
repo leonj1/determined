@@ -105,6 +105,27 @@ func TestDocumentReportsTestCountAndJourneyPresence(t *testing.T) {
 	}
 }
 
+func TestDocumentReportsGherkinScenarioPresence(t *testing.T) {
+	journeyOnly := services.NewTestsDocument(
+		"### Test 1: signup journey\n**Type:** Journey\n" +
+			"```mermaid\nsequenceDiagram\nUser->>App: signup\n```\n")
+	if journeyOnly.HasGherkinScenario() {
+		t.Fatal("journey-only document reported a Gherkin scenario")
+	}
+
+	gherkinOnly := services.NewTestsDocument(
+		"### Test 1: login\n```gherkin\nScenario: login\nGiven a user\n```\n")
+	if !gherkinOnly.HasGherkinScenario() {
+		t.Fatal("Gherkin fence was not reported as a scenario")
+	}
+
+	typedBDD := services.NewTestsDocument(
+		"### Test 1: login\n**Type:** BDD\n```gherkin\nScenario: login\n```\n")
+	if !typedBDD.HasGherkinScenario() {
+		t.Fatal("BDD-typed Gherkin test was not reported as a scenario")
+	}
+}
+
 func TestMisalignedTestWithNoteReturnsHeadingAndNote(t *testing.T) {
 	doc := services.NewTestsDocument(
 		"### Test 1: signup journey\n**Alignment:** misaligned\n" +

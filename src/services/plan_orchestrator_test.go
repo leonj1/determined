@@ -19,6 +19,19 @@ const validTestsDoc = "### Test 1: journey\n**Type:** Journey\n" +
 	"```mermaid\nsequenceDiagram\nUser->>App: open\n```\n" +
 	"**Alignment:** aligned\n"
 
+// gherkinOnlyTestsDoc is a BDD-only TESTS.md with a Gherkin scenario and its
+// alignment verdict, the single format smaller plans may use.
+const gherkinOnlyTestsDoc = "### Test 1: saves key\n**Type:** BDD\n" +
+	"```gherkin\nScenario: key persists\n  Given a stored key\n  When the app starts\n  Then the key is loaded\n```\n" +
+	"**Alignment:** aligned\n"
+
+// validBothFormatsTestsDoc is a TESTS.md carrying both required formats: a
+// journey test with its sequence diagram and a Gherkin scenario.
+const validBothFormatsTestsDoc = validTestsDoc + "\n" +
+	"### Test 2: search scenario\n**Type:** BDD\n" +
+	"```gherkin\nScenario: search\n  Given a user\n  When they search\n  Then results appear\n```\n" +
+	"**Alignment:** aligned\n"
+
 // --- Hand-written fakes for the planning loop ---
 
 // fakeFileStore is an in-memory stand-in for the protocol files.
@@ -103,6 +116,13 @@ func reviewConfig() models.PlanConfig {
 
 func withSize(plan, size string) string {
 	return plan + "\n## Size\n\n**Size:** " + size + "\n"
+}
+
+// planAtSize builds a plan with a complete review profile so size-based
+// findings exercise only the behaviour under test.
+func planAtSize(size string) string {
+	return withSize("# PLAN\n\n## Review profile\n\n**Task type:** feature\n"+
+		"**Risk tags:** none\n**Reviews required:** none", size)
 }
 
 // --- Functional tests ---
@@ -219,9 +239,9 @@ func TestPlanIsSimplifiedOnceBeforeTestsAndAssessment(t *testing.T) {
 
 func TestResumedPlanIsNotSimplifiedAgain(t *testing.T) {
 	fs := newFakeFileStore()
-	fs.Write("PLAN.md", withSize("# PLAN", "large"))
+	fs.Write("PLAN.md", planAtSize("large"))
 	fs.Write("STEPS.md", "- [ ] a\n  Purpose: p\n  Done when: d\n")
-	fs.Write("TESTS.md", validTestsDoc)
+	fs.Write("TESTS.md", validBothFormatsTestsDoc)
 	cfg := planConfig(0)
 	cfg.MaxRefinePasses = 1
 	cfg.SimplifyInvocation = models.Invocation{Binary: "droid", Args: []string{"exec", "simplify"}}
@@ -356,15 +376,18 @@ func TestMediumPlanStillRequiresJourneyDiagram(t *testing.T) {
 	cfg := planConfig(0)
 	cfg.MaxRefinePasses = 1
 	cfg.SimplifyInvocation = models.Invocation{Binary: "droid", Args: []string{"exec", "simplify"}}
-	missingDiagram := "### Test 1: journey\n**Type:** Journey\nUser saves.\n**Alignment:** aligned\n"
+	missingDiagram := "### Test 1: journey\n**Type:** Journey\nUser saves.\n**Alignment:** aligned\n\n" +
+		"### Test 2: save scenario\n**Type:** BDD\n" +
+		"```gherkin\nScenario: save\n  Given a user\n  When they save\n  Then it persists\n```\n" +
+		"**Alignment:** aligned\n"
 	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
 		switch call {
 		case 1:
-			fs.Write("PLAN.md", withSize("# PLAN", "medium"))
+			fs.Write("PLAN.md", planAtSize("medium"))
 			fs.Write("STEPS.md", "- [ ] a\n  Purpose: p\n  Done when: d\n")
 			fs.Write("TESTS.md", missingDiagram)
 		case 3:
-			fs.Write("TESTS.md", validTestsDoc)
+			fs.Write("TESTS.md", validBothFormatsTestsDoc)
 		case 4:
 			fs.Write("REFINEMENTS.md", "NONE")
 		}
@@ -377,6 +400,111 @@ func TestMediumPlanStillRequiresJourneyDiagram(t *testing.T) {
 	}
 	if runner.prompt(3) != "tests" {
 		t.Fatalf("third invocation = %q, want tests regeneration", runner.prompt(3))
+	}
+}
+
+func TestReviewRegeneratesMediumAndLargePlansMissingARequiredTestFormat(t *testing.T) {
+	cases := []struct {
+		name  string
+		size  string
+		tests string
+	}{
+		{"medium plan with only a journey test", "medium", validTestsDoc},
+		{"large plan with only a Gherkin scenario", "large", gherkinOnlyTestsDoc},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newFakeFileStore()
+			fs.Write("PLAN.md", planAtSize(tc.size))
+			fs.Write("STEPS.md", "- [ ] a\n  Purpose: p\n  Done when: d\n")
+			fs.Write("TESTS.md", tc.tests)
+			var runner *fakeRunner
+			runner = &fakeRunner{script: func(call int, _ io.Writer) error {
+				if runner.prompt(call) == "tests" {
+					fs.Write("TESTS.md", validBothFormatsTestsDoc)
+					return nil
+				}
+				fs.Write("REFINEMENTS.md", "NONE")
+				return nil
+			}}
+			o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, reviewConfig())
+
+			outcome := o.Run(context.Background())
+
+			if outcome != models.OutcomePlanReviewed {
+				t.Fatalf("outcome = %v, want reviewed after regenerating both formats", outcome)
+			}
+			if runner.calls != 2 || runner.prompt(1) != "tests" || runner.prompt(2) != "assess" {
+				t.Fatalf("invocations = %v, want tests regeneration then assessment", runner.invocations)
+			}
+			if fs.data["TESTS.md"] != validBothFormatsTestsDoc {
+				t.Fatalf("TESTS.md = %q, want both formats", fs.data["TESTS.md"])
+			}
+		})
+	}
+}
+
+func TestReviewStallsWhenRequiredTestFormatIsNotRestored(t *testing.T) {
+	cases := []struct {
+		name  string
+		size  string
+		tests string
+	}{
+		{"medium plan with only a journey test", "medium", validTestsDoc},
+		{"large plan with only a Gherkin scenario", "large", gherkinOnlyTestsDoc},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newFakeFileStore()
+			fs.Write("PLAN.md", planAtSize(tc.size))
+			fs.Write("STEPS.md", "- [ ] a\n  Purpose: p\n  Done when: d\n")
+			fs.Write("TESTS.md", tc.tests)
+			runner := &fakeRunner{script: func(int, io.Writer) error {
+				fs.Write("REFINEMENTS.md", "NONE")
+				return nil
+			}}
+			o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, reviewConfig())
+
+			outcome := o.Run(context.Background())
+
+			if outcome != models.OutcomePlanStalled {
+				t.Fatalf("outcome = %v, want stalled while a required format is missing", outcome)
+			}
+			if runner.calls != 1 || runner.prompt(1) != "tests" {
+				t.Fatalf("invocations = %v, want one attempt to regenerate TESTS.md", runner.invocations)
+			}
+		})
+	}
+}
+
+func TestSmallPlanAcceptsSingleGherkinTestWithoutJourney(t *testing.T) {
+	fs := newFakeFileStore()
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 1
+	cfg.SimplifyInvocation = models.Invocation{Binary: "droid", Args: []string{"exec", "simplify"}}
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("PLAN.md", planAtSize("small"))
+			fs.Write("STEPS.md", "- [ ] a\n  Purpose: p\n  Done when: d\n")
+			fs.Write("TESTS.md", gherkinOnlyTestsDoc)
+		case 2:
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReady {
+		t.Fatalf("outcome = %v, want a ready small plan with one Gherkin test", outcome)
+	}
+	if runner.calls != 2 || runner.prompt(1) != "plan" || runner.prompt(2) != "assess" {
+		t.Fatalf("invocations = %v, want plan then assessment with no tests regeneration", runner.invocations)
+	}
+	if fs.data["TESTS.md"] != gherkinOnlyTestsDoc {
+		t.Fatalf("TESTS.md = %q, want the Gherkin-only test left intact", fs.data["TESTS.md"])
 	}
 }
 

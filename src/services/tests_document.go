@@ -39,6 +39,18 @@ func (d TestsDocument) HasJourneyTest() bool {
 	return false
 }
 
+// HasGherkinScenario reports whether any test section is a Gherkin scenario:
+// its Type line names BDD/Gherkin, or, without a Type line, it carries a
+// gherkin fence.
+func (d TestsDocument) HasGherkinScenario() bool {
+	for _, section := range d.sections() {
+		if d.isGherkin(section) {
+			return true
+		}
+	}
+	return false
+}
+
 // JourneyTestsMissingDiagrams returns the heading line of every journey test
 // that lacks a mermaid sequence diagram. A section counts as a journey test
 // when its Type line names journey/end-to-end/e2e, or when it is untyped and
@@ -127,4 +139,14 @@ func (d TestsDocument) isJourney(section string) bool {
 		return !bddTypePattern.MatchString(match[1])
 	}
 	return !gherkinFencePattern.MatchString(section)
+}
+
+// isGherkin classifies one test section as Gherkin when its Type line names
+// BDD/Gherkin or, without a Type line, it carries a gherkin fence.
+func (d TestsDocument) isGherkin(section string) bool {
+	match := typeLinePattern.FindStringSubmatch(section)
+	if match != nil {
+		return bddTypePattern.MatchString(match[1])
+	}
+	return gherkinFencePattern.MatchString(section)
 }
