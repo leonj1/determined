@@ -541,6 +541,36 @@ test("log fetches wait for a render frame before requesting the next batch", asy
   assert.equal(order, "fetch,append-1,paint,fetch,append-2,paint");
 });
 
+test("a failed quiz offers a retry that requests quiz regeneration", async () => {
+  const browser = createPageEnvironment({ pathname: "/quiz", hash: "" });
+  browser.run(`
+    globalThis.fetchCalls = [];
+    fetch = (path, options) => {
+      fetchCalls.push({ path, options });
+      return Promise.resolve({ ok: true, status: 202 });
+    };
+    renderQuiz({ explainPhase: "succeeded", quizPhase: "failed" });
+  `);
+  const button = browser.registry.get("quiz-retry");
+  assert.equal(button.classList.contains("on"), true);
+  assert.equal(browser.registry.get("quiz-state").textContent, "\u2717 Quiz could not be generated.");
+
+  button.listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(browser.run(`fetchCalls.length`), 1);
+  assert.equal(browser.run(`fetchCalls[0].path`), "/explain/start");
+  assert.equal(browser.run(`fetchCalls[0].options.method`), "POST");
+  assert.equal(browser.run(`fetchCalls[0].options.headers["X-Session-Token"]`), "test-session-token");
+  assert.equal(button.disabled, false);
+
+  browser.run(`renderQuiz({ explainPhase: "succeeded", quizPhase: "running" })`);
+  assert.equal(button.classList.contains("on"), false, "retry hides while the quiz regenerates");
+  browser.run(`renderQuiz({ explainPhase: "failed", quizPhase: "failed" })`);
+  assert.equal(button.classList.contains("on"), false, "retry requires a succeeded explanation");
+  browser.run(`renderQuiz({ explainPhase: "succeeded", quizPhase: "succeeded", quiz: [] })`);
+  assert.equal(button.classList.contains("on"), false, "retry hides once a quiz exists");
+});
+
 test("failed execution restores Implement without allowing successful or running retries", () => {
   const browser = createPageEnvironment();
   const visible = (execPhase) => browser.run(`

@@ -461,18 +461,22 @@ func (s *PlanStatusService) ImplementSignal() <-chan struct{} {
 }
 
 // RequestExplain queues one explanation-generation request from the page.
-// Requests are ignored unless execution has finished (succeeded or failed)
-// and the explanation has not already been generated, so repeated clicks
-// start at most one generation while a running or completed explanation
-// blocks further requests.
+// A request starts the explanation when execution has finished and no
+// explanation succeeded (never started or failed), or retries only the quiz
+// when the explanation succeeded but the quiz failed. Repeated clicks are
+// ignored while a generation is already running, and a completed quiz blocks
+// further requests.
 func (s *PlanStatusService) RequestExplain() {
 	requested := false
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
-		if !explainRequestable(st) {
-			return st
+		switch {
+		case explainRequestable(st):
+			st.ExplainPhase = models.ExplainPhaseRunning
+			requested = true
+		case quizRetryRequestable(st):
+			st.QuizPhase = models.QuizPhaseRunning
+			requested = true
 		}
-		st.ExplainPhase = models.ExplainPhaseRunning
-		requested = true
 		return st
 	})
 	if !requested {
@@ -484,13 +488,24 @@ func (s *PlanStatusService) RequestExplain() {
 	}
 }
 
-// explainRequestable reports whether the page may request explanation
-// generation: execution must be done and the explanation must not have
-// been started yet.
+func executionFinished(st models.PlanSessionStatus) bool {
+	return st.ExecPhase == models.ExecPhaseSucceeded || st.ExecPhase == models.ExecPhaseFailed
+}
+
+// explainRequestable reports whether the page may request a fresh
+// explanation: execution must be done and the explanation must be absent or
+// previously failed.
 func explainRequestable(st models.PlanSessionStatus) bool {
-	execDone := st.ExecPhase == models.ExecPhaseSucceeded || st.ExecPhase == models.ExecPhaseFailed
 	explainIdle := st.ExplainPhase == "" || st.ExplainPhase == models.ExplainPhaseFailed
-	return execDone && explainIdle
+	return executionFinished(st) && explainIdle
+}
+
+// quizRetryRequestable reports whether the page may retry only the quiz: the
+// explanation must already have succeeded and the quiz must have failed.
+func quizRetryRequestable(st models.PlanSessionStatus) bool {
+	return executionFinished(st) &&
+		st.ExplainPhase == models.ExplainPhaseSucceeded &&
+		st.QuizPhase == models.QuizPhaseFailed
 }
 
 // ExplainSignal reports explanation requests: the channel receives one value

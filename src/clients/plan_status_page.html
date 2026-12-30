@@ -306,6 +306,15 @@
     margin-bottom: 0.25rem;
   }
   #quiz-card { display: grid; gap: 0.9rem; }
+  #quiz-retry {
+    display: none; appearance: none; border: 1px solid var(--accent); border-radius: 8px;
+    padding: 0.5rem 1rem; font-size: 0.85rem; font-weight: 600; line-height: 1.2;
+    cursor: pointer; background: var(--accent); color: #fff; white-space: nowrap;
+    margin-bottom: 0.75rem;
+  }
+  #quiz-retry.on { display: inline-block; }
+  #quiz-retry:hover { filter: brightness(0.95); }
+  #quiz-retry[disabled] { cursor: progress; opacity: 0.55; }
   .quiz-meta { display: flex; justify-content: space-between; gap: 1rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 400; line-height: 1.4; }
   .quiz-question { margin: 0; font-size: 1rem; font-weight: 600; }
   .quiz-source-link { color: inherit; text-decoration-color: var(--border); text-underline-offset: 3px; }
@@ -647,6 +656,7 @@
     <section class="panel" id="panel-quiz">
       <h2 class="panel-title">Quiz</h2>
       <div id="quiz-state" class="empty">Available after the explanation is generated.</div>
+      <button id="quiz-retry" type="button">↻ Retry Quiz</button>
       <div id="quiz-card"></div>
     </section>
   </div>
@@ -1446,6 +1456,19 @@
     });
   });
 
+  // The Retry Quiz button asks the server to regenerate only the quiz from
+  // the existing explanation; the next snapshot hides it as the retry runs.
+  el("quiz-retry").addEventListener("click", () => {
+    const button = el("quiz-retry");
+    button.disabled = true;
+    fetch("/explain/start", { method: "POST", headers: sessionHeaders }).then((response) => {
+      button.disabled = false;
+      if (response && !response.ok) return;
+    }, () => {
+      button.disabled = false;
+    });
+  });
+
   // The header's stopped flag jumps to the Execution tab, where the stuck-run
   // alert explains the failure and how to remediate it.
   el("stopped-flag").addEventListener("click", () => {
@@ -1682,15 +1705,18 @@
 
   function renderQuiz(status) {
     const state = el("quiz-state");
+    const retry = el("quiz-retry");
     const phase = status.quizPhase || "";
     state.style.display = "block";
     state.classList.remove("empty", "succeeded", "failed");
     if (phase !== "succeeded") {
       showQuizPhase(state, phase);
+      retry.classList.toggle("on", status.explainPhase === "succeeded" && phase === "failed");
       el("quiz-card").replaceChildren();
       return;
     }
     state.style.display = "none";
+    retry.classList.remove("on");
     const questions = status.quiz || [];
     const payload = JSON.stringify(questions);
     if (payload === quizAttempt.payload) return;

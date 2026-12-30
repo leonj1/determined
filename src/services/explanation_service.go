@@ -47,9 +47,28 @@ func NewExplanationService(
 	}
 }
 
-// Run generates the explanation and, on success, the quiz. It reports whether
-// the explanation was produced.
+// statusSnapshotter exposes the current phases so Run can distinguish a
+// fresh explanation request from a quiz retry against an explanation that
+// already succeeded. PlanStatusService implements it; simpler reporters in
+// tests may not.
+type statusSnapshotter interface {
+	Snapshot() models.PlanSessionStatus
+}
+
+// Run generates the explanation and, on success, the quiz. When the status
+// already reports a succeeded explanation whose quiz is not complete, it
+// reuses that explanation and retries only the quiz. It reports whether the
+// explanation was produced.
 func (e *ExplanationService) Run(ctx context.Context) bool {
+	if snapshotter, ok := e.status.(statusSnapshotter); ok {
+		snapshot := snapshotter.Snapshot()
+		if snapshot.ExplainPhase == models.ExplainPhaseSucceeded {
+			if snapshot.QuizPhase == models.QuizPhaseSucceeded {
+				return true
+			}
+			return e.RetryQuiz(ctx)
+		}
+	}
 	e.status.StartExplanation()
 	result := e.invoke(ctx, explainPrompt(e.cfg), "explaining the changes")
 	if !result {
@@ -63,6 +82,20 @@ func (e *ExplanationService) Run(ctx context.Context) bool {
 	}
 	e.status.SetExplanation(content)
 	e.status.FinishExplanation(true)
+	e.quizRun(ctx, content)
+	return true
+}
+
+// RetryQuiz regenerates the quiz from the existing explanation file without
+// invoking the explanation prompt again. It reports whether the existing
+// explanation could be read.
+func (e *ExplanationService) RetryQuiz(ctx context.Context) bool {
+	content, err := e.files.Read(e.cfg.ExplanationFile)
+	if err != nil {
+		e.status.StartQuiz()
+		e.status.FinishQuiz(false)
+		return false
+	}
 	e.quizRun(ctx, content)
 	return true
 }
