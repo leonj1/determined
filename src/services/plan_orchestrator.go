@@ -1211,35 +1211,89 @@ func (o *PlanOrchestrator) annotateAndRepublish(ctx context.Context, annotation 
 	o.reportPlan()
 }
 
-// rebuildFromGoal discards the plan documents and demo derived from the
-// previous goal, then regenerates them from the revised one.
+// planFileBackup holds one protocol file's pre-rebuild state so a failed or
+// incomplete rebuild can put the last approved files back exactly as they were.
+type planFileBackup struct {
+	path    string
+	existed bool
+	content string
+}
+
+// rebuildFromGoal keeps the approved plan documents recoverable while it
+// discards them for a replan, then regenerates them from the revised goal.
+// Any failed or incomplete rebuild restores the approved files instead of
+// leaving the previous plan deleted or half-replaced.
 func (o *PlanOrchestrator) rebuildFromGoal(ctx context.Context) {
+	backup := o.backupPlanFiles()
 	fmt.Fprintf(o.terminal,
 		"determined: the goal changed; rebuilding %s, %s, and %s\n",
 		o.cfg.PlanFile, o.cfg.StepsFile, o.cfg.TestsFile)
-	o.files.Remove(o.cfg.PlanFile)
-	o.files.Remove(o.cfg.StepsFile)
-	o.files.Remove(o.cfg.TestsFile)
-	if o.cfg.DemoFile != "" {
-		o.status.SetDemo("")
-		o.files.Remove(o.cfg.DemoFile)
-	}
+	o.discardPlanFiles()
 	if _, stop := o.runInvocation(ctx, o.cfg.Invocation, "replanning for the revised goal"); stop {
+		o.restorePlanFiles(backup)
 		return
 	}
 	if !o.planDrafted() {
 		fmt.Fprintf(o.terminal,
 			"determined: the tool did not rebuild %s and %s for the revised goal\n",
 			o.cfg.PlanFile, o.cfg.StepsFile)
-		o.reportPlan()
+		o.restorePlanFiles(backup)
 		return
 	}
 	if _, stop := o.ensureTests(ctx); stop {
-		o.reportPlan()
+		o.restorePlanFiles(backup)
 		return
+	}
+	if o.status != nil && o.cfg.DemoFile != "" {
+		o.status.SetDemo("")
 	}
 	o.refreshDemo(ctx)
 	o.reportPlan()
+}
+
+// backupPlanFiles snapshots the plan documents and demo before a rebuild
+// discards them.
+func (o *PlanOrchestrator) backupPlanFiles() []planFileBackup {
+	paths := []string{o.cfg.PlanFile, o.cfg.StepsFile, o.cfg.TestsFile}
+	if o.cfg.DemoFile != "" {
+		paths = append(paths, o.cfg.DemoFile)
+	}
+	backups := make([]planFileBackup, 0, len(paths))
+	for _, path := range paths {
+		backup := planFileBackup{path: path}
+		if o.files.Exists(path) {
+			if content, err := o.files.Read(path); err == nil {
+				backup.existed, backup.content = true, content
+			}
+		}
+		backups = append(backups, backup)
+	}
+	return backups
+}
+
+// discardPlanFiles clears the previous goal's derived artifacts so the replan
+// invocation cannot mistake them for work it produced.
+func (o *PlanOrchestrator) discardPlanFiles() {
+	o.files.Remove(o.cfg.PlanFile)
+	o.files.Remove(o.cfg.StepsFile)
+	o.files.Remove(o.cfg.TestsFile)
+	if o.cfg.DemoFile != "" {
+		o.files.Remove(o.cfg.DemoFile)
+	}
+}
+
+// restorePlanFiles puts each backed-up file back and removes any partial
+// artifact the failed rebuild wrote where there was no approved file before.
+func (o *PlanOrchestrator) restorePlanFiles(backups []planFileBackup) {
+	for _, backup := range backups {
+		if backup.existed {
+			if err := o.files.Write(backup.path, backup.content); err != nil {
+				fmt.Fprintf(o.terminal, "determined: could not restore %s: %v\n", backup.path, err)
+			}
+			continue
+		}
+		o.files.Remove(backup.path)
+	}
 }
 
 // annotationDocument renders one annotation as the markdown the annotate

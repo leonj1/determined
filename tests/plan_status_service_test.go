@@ -501,6 +501,42 @@ func TestRetryStartsAFreshTimingWindowAndRetainsExecutionHistory(t *testing.T) {
 	}
 }
 
+func TestPlanStatusServiceBlocksImplementUntilCurrentGoalPlanIsComplete(t *testing.T) {
+	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
+	service.Start()
+	service.SetGoal("original goal")
+	service.SetPlan("approved plan")
+	service.SetTests("### Test 1: journey")
+	service.SetTaskSteps([]models.TaskStep{{Text: "approved step"}})
+	service.Finish(true)
+	service.OfferImplement()
+	if service.Snapshot().PlanStale {
+		t.Fatal("planStale = true for a complete plan published after the goal")
+	}
+
+	service.SetGoal("revised goal")
+	service.RequestImplement()
+	if phase := service.Snapshot().ExecPhase; phase != "" {
+		t.Fatalf("execPhase = %q after goal change with only old documents, want empty", phase)
+	}
+
+	service.SetPlan("rebuilt plan")
+	service.SetTests("### Test 1: journey\n**Alignment:** aligned")
+	service.RequestImplement()
+	if phase := service.Snapshot().ExecPhase; phase != "" {
+		t.Fatalf("execPhase = %q without rebuilt steps, want empty", phase)
+	}
+
+	service.SetTaskSteps([]models.TaskStep{{Text: "rebuilt step"}})
+	if service.Snapshot().PlanStale {
+		t.Fatal("planStale = true after all revised documents were published")
+	}
+	service.RequestImplement()
+	if phase := service.Snapshot().ExecPhase; phase != models.ExecPhaseRequested {
+		t.Fatalf("execPhase = %q after complete revised plan, want requested", phase)
+	}
+}
+
 func TestPlanStatusServiceStreamsAutomaticExecutionWithoutImplementOffer(t *testing.T) {
 	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
 	service.Start()
