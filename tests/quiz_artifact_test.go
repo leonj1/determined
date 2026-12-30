@@ -54,6 +54,72 @@ func TestQuizIgnoresHeadingsInsideCodeAndBelowLevelTwo(t *testing.T) {
 	}
 }
 
+func TestQuizIgnoresHeadingsInsideTildeCodeFences(t *testing.T) {
+	tests := []struct {
+		name        string
+		explanation string
+		source      string
+		wantError   string
+	}{
+		{
+			name:        "real level-two heading",
+			explanation: "## Real change\n\n~~~markdown\n## Example only\n~~~",
+			source:      "Real change",
+		},
+		{
+			name:        "heading inside tilde fence",
+			explanation: "## Real change\n\n~~~markdown\n## Example only\n~~~",
+			source:      "Example only",
+			wantError:   `quiz question 1: sourceSection "Example only" is not an explanation heading`,
+		},
+		{
+			name:        "heading inside indented tilde fence",
+			explanation: "## Real change\n\n  ~~~\n  ## Example only\n  ~~~",
+			source:      "Example only",
+			wantError:   `quiz question 1: sourceSection "Example only" is not an explanation heading`,
+		},
+		{
+			name:        "shorter tilde fence does not close longer fence",
+			explanation: "## Real change\n\n~~~~\n## Example only\n~~~\n## Still example\n~~~~",
+			source:      "Still example",
+			wantError:   `quiz question 1: sourceSection "Still example" is not an explanation heading`,
+		},
+		{
+			name:        "closing fence with trailing text does not close",
+			explanation: "## Real change\n\n~~~\n## Example only\n~~~ extra\n## Still example\n~~~",
+			source:      "Still example",
+			wantError:   `quiz question 1: sourceSection "Still example" is not an explanation heading`,
+		},
+		{
+			name:        "unclosed tilde fence runs to the end",
+			explanation: "## Real change\n\n~~~\n## Example only",
+			source:      "Example only",
+			wantError:   `quiz question 1: sourceSection "Example only" is not an explanation heading`,
+		},
+		{
+			name:        "backtick fence is not closed by tildes",
+			explanation: "## Real change\n\n```\n## Example only\n~~~\n```",
+			source:      "Example only",
+			wantError:   `quiz question 1: sourceSection "Example only" is not an explanation heading`,
+		},
+		{
+			name:        "real heading after tilde fence",
+			explanation: "~~~\n## Example only\n~~~\n\n## Real change",
+			source:      "Real change",
+		},
+		{
+			name:        "indented real heading is linkable",
+			explanation: "   ## Real change",
+			source:      "Real change",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assertQuizParse(t, test.explanation, test.source, test.wantError)
+		})
+	}
+}
+
 func assertQuizParse(t *testing.T, explanation string, source string, wantError string) {
 	t.Helper()
 	_, err := services.ParseQuiz(buildQuizJSON(t, source), explanation)
