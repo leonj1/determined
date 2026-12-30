@@ -99,14 +99,21 @@ func (o *MilestoneOrchestrator) execute(ctx context.Context, state models.Milest
 	return o.newInner(innerConfig(o.cfg)).Run(ctx)
 }
 
-// replanDivergence consumes the signal and starts a bounded forward replan.
+// replanDivergence starts a bounded forward replan from the divergence signal,
+// consuming the signal only after the revised plan has been saved.
 func (o *MilestoneOrchestrator) replanDivergence(ctx context.Context, doc *MilestoneDocument, state *models.MilestoneState, n int) models.Outcome {
 	reason, err := o.readDivergence()
 	if err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.DivergenceFile, err)
 		return models.OutcomeDroidFailed
 	}
-	if !o.replan(ctx, doc, state, n, reason) {
-		return models.OutcomeReplanLimit
+	outcome := o.replan(ctx, doc, state, n, reason)
+	if outcome != models.OutcomeStopped {
+		return outcome
+	}
+	if err := o.files.Remove(o.cfg.DivergenceFile); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not remove %s after replan: %v\n", o.cfg.DivergenceFile, err)
+		return models.OutcomeDroidFailed
 	}
 	return models.OutcomeStopped
 }
@@ -134,10 +141,7 @@ func (o *MilestoneOrchestrator) replanVerification(ctx context.Context, doc *Mil
 	if reason == "" {
 		reason = "verification returned no valid verdict"
 	}
-	if !o.replan(ctx, doc, state, n, reason) {
-		return models.OutcomeReplanLimit
-	}
-	return models.OutcomeStopped
+	return o.replan(ctx, doc, state, n, reason)
 }
 
 // load validates the document and reconciles it with any persisted checkpoint.
@@ -238,6 +242,16 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 
 // invoke runs one planning-tool prompt and parses an optional structured verdict.
 func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted ...string) GateVerdict {
+	g, err := o.runPrompt(ctx, p, accepted...)
+	if err != nil {
+		return GateVerdict{}
+	}
+	return g
+}
+
+// runPrompt runs one planning-tool prompt, returning an invocation failure so
+// callers that must not treat a failed run as a result can report it.
+func (o *MilestoneOrchestrator) runPrompt(ctx context.Context, p string, accepted ...string) (GateVerdict, error) {
 	var b bytes.Buffer
 	inv := models.Invocation{}
 	if o.cfg.PlanTool != nil {
@@ -247,53 +261,72 @@ func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted .
 		inv = o.cfg.Tool.Invocation(p)
 	}
 	if e := o.runner.Run(ctx, inv, &b); e != nil {
-		return GateVerdict{}
+		return GateVerdict{}, e
 	}
 	if len(accepted) == 0 {
-		return GateVerdict{Token: "PASS"}
+		return GateVerdict{Token: "PASS"}, nil
 	}
 	g, ok := ParseGateVerdict(b.String(), accepted...)
 	if !ok {
-		return GateVerdict{}
+		return GateVerdict{}, nil
 	}
-	return g
+	return g, nil
 }
 
 // replan asks the planning tool to revise the current and later milestones.
-func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) bool {
+// A failed, unchanged, or unsaveable replan leaves the current revision intact.
+func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) models.Outcome {
 	if o.cfg.MaxPlanRevisions > 0 && s.PlanRevision-1 >= o.cfg.MaxPlanRevisions {
 		if err := o.files.Append("NOTES.md", "\nMilestone plan revision cap reached.\n"); err != nil {
 			fmt.Fprintf(o.terminal, "determined: %v\n", err)
 		}
-		return false
+		return models.OutcomeReplanLimit
+	}
+	before, err := o.files.Read(o.cfg.MilestonesFile)
+	if err != nil {
+		o.failReplan("could not read %s: %v", o.cfg.MilestonesFile, err)
+		return models.OutcomeDroidFailed
 	}
 	o.phase(n, len(d.Milestones), s.PlanRevision, "replan")
-	o.invoke(ctx, replanPrompt(n, reason, s.PlanRevision+1))
-	content, e := o.files.Read(o.cfg.MilestonesFile)
-	if e != nil {
-		return false
+	if _, err := o.runPrompt(ctx, replanPrompt(n, reason, s.PlanRevision+1)); err != nil {
+		o.failReplan("%v", err)
+		return models.OutcomeDroidFailed
 	}
-	next, e := ParseMilestones(content)
-	if e != nil {
-		return false
+	next, ok := o.replannedDocument(before)
+	if !ok {
+		return models.OutcomeDroidFailed
 	}
-	*s = Replan(*s, n)
-	fresh := NewMilestoneState(next)
-	for k := range s.Milestones {
-		if _, ok := fresh.Milestones[k]; !ok {
-			delete(s.Milestones, k)
-		}
+	revised := replanState(*s, next, n)
+	if !o.saveState(revised) {
+		return models.OutcomeDroidFailed
 	}
-	for k := range fresh.Milestones {
-		status, ok := s.Milestones[k]
-		if !ok {
-			status = fresh.Milestones[k]
-		}
-		status.DefinitionHash = fresh.Milestones[k].DefinitionHash
-		s.Milestones[k] = status
+	*s, *d = revised, next
+	return models.OutcomeStopped
+}
+
+// replannedDocument reads and validates the revised MILESTONES.md, rejecting
+// an unchanged or unreadable document so a failed replan cannot advance state.
+func (o *MilestoneOrchestrator) replannedDocument(before string) (MilestoneDocument, bool) {
+	content, err := o.files.Read(o.cfg.MilestonesFile)
+	if err != nil {
+		o.failReplan("could not read %s: %v", o.cfg.MilestonesFile, err)
+		return MilestoneDocument{}, false
 	}
-	*d = next
-	return o.saveState(*s)
+	if content == before {
+		o.failReplan("%s was not updated", o.cfg.MilestonesFile)
+		return MilestoneDocument{}, false
+	}
+	next, err := ParseMilestones(content)
+	if err != nil {
+		o.failReplan("invalid %s: %v", o.cfg.MilestonesFile, err)
+		return MilestoneDocument{}, false
+	}
+	return next, true
+}
+
+// failReplan reports why a replan did not advance the revision.
+func (o *MilestoneOrchestrator) failReplan(format string, args ...interface{}) {
+	fmt.Fprintf(o.terminal, "determined: replan failed: "+format+"\n", args...)
 }
 
 // sameMilestones compares every execution-relevant milestone definition.
@@ -326,16 +359,10 @@ func mergeMilestoneState(old models.MilestoneState, d MilestoneDocument) models.
 	return next
 }
 
-// readDivergence consumes the worker's replan reason without hiding read failures.
+// readDivergence reads the worker's replan reason without consuming it, so a
+// failed replan preserves the reason for the next attempt.
 func (o *MilestoneOrchestrator) readDivergence() (string, error) {
-	c, err := o.files.Read(o.cfg.DivergenceFile)
-	if err != nil {
-		return "", err
-	}
-	if err := o.files.Remove(o.cfg.DivergenceFile); err != nil {
-		return "", err
-	}
-	return c, nil
+	return o.files.Read(o.cfg.DivergenceFile)
 }
 
 // build runs the default Go verification commands through the injected runner.
