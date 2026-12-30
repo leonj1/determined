@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -41,6 +42,18 @@ func (f *reviewFileStore) Remove(path string) error          { delete(f.data, pa
 type reviewRunner struct{}
 
 func (reviewRunner) Run(context.Context, models.Invocation, io.Writer) error { return nil }
+
+type milestoneScriptRunner struct {
+	script func(prompt string, out io.Writer) error
+}
+
+func (r milestoneScriptRunner) Run(_ context.Context, inv models.Invocation, out io.Writer) error {
+	prompt := ""
+	if len(inv.Args) > 1 {
+		prompt = inv.Args[1]
+	}
+	return r.script(prompt, out)
+}
 
 type reviewClock struct{}
 
@@ -119,6 +132,58 @@ func TestMilestonePlanningPreservesSelectedMode(t *testing.T) {
 	}
 	if prompt := BuildMilestonePlanningPrompts(models.PlanModePrototype).Plan; !strings.Contains(prompt, "prototype mode") {
 		t.Fatalf("prototype quality missing from prompt: %s", prompt)
+	}
+}
+
+func TestFailedMilestoneRerunRemovesPreviousCompletionFile(t *testing.T) {
+	files := &reviewFileStore{data: map[string]string{
+		"PLAN.md":       "# Plan\n",
+		"MILESTONES.md": "## Milestone 1: export\nGoal: Export CSV\nWorking state: CSV export works\nRisks retired: none\nDepends on: none\n",
+	}, readError: map[string]error{}}
+	runner := milestoneScriptRunner{script: func(prompt string, out io.Writer) error {
+		switch {
+		case strings.Contains(prompt, "Elaborate milestone"):
+			return files.Write("STEPS.md", "- [x] 1. Export the data.\n  Done when: export works.\n")
+		case strings.Contains(prompt, "Check that every step traces"):
+			if strings.Contains(files.data["MILESTONES.md"], "JSON") {
+				fmt.Fprint(out, "VERDICT: FAIL\nRATIONALE: the steps still produce CSV, not JSON\n")
+			} else {
+				fmt.Fprint(out, "VERDICT: PASS\n")
+			}
+		case strings.Contains(prompt, "Audit whether"):
+			fmt.Fprint(out, "VERDICT: SATISFIED\n")
+		case strings.Contains(prompt, "Verify milestone"):
+			fmt.Fprint(out, "VERDICT: PASS\n")
+		}
+		return nil
+	}}
+	cfg := models.Config{
+		Milestones: true, MilestonesFile: "MILESTONES.md",
+		MilestoneStateFile: ".determined/milestones.json",
+		DivergenceFile:     "DIVERGENCE.md", StopFile: "STOP.md",
+		PlanFile: "PLAN.md", StepsFile: "STEPS.md",
+		Tool: models.PiTool{}, PlanTool: models.PiTool{},
+		MaxIntentRetries: 1,
+	}
+	factory := func(inner models.Config) *Orchestrator {
+		return NewOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, inner)
+	}
+	o := NewMilestoneOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, cfg, factory, nil)
+
+	if got := o.Run(context.Background()); got != models.OutcomeStopped {
+		t.Fatalf("first milestone run: got %v, want completion", got)
+	}
+	if !strings.Contains(files.data["STOP.md"], "All milestones verified.") {
+		t.Fatalf("expected the first run to write the completion file, got %q", files.data["STOP.md"])
+	}
+
+	files.data["MILESTONES.md"] = "## Milestone 1: export\nGoal: Export JSON\nWorking state: JSON export works\nRisks retired: none\nDepends on: none\n"
+
+	if got := o.Run(context.Background()); got != models.OutcomeIntentLimit {
+		t.Fatalf("second milestone run: got %v, want intent limit", got)
+	}
+	if files.Exists("STOP.md") {
+		t.Fatalf("failed rerun left the previous completion file in place: %q", files.data["STOP.md"])
 	}
 }
 
