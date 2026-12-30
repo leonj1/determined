@@ -1,9 +1,14 @@
+//go:build hangrepro
+
 // Command hangrepro serves the real interactive status page wired exactly like
 // a production `-interactive -plan -exec` session, but drives it from a stubbed
 // execute loop instead of a real AI tool. It exists to reproduce and measure
 // the "page hangs during execution" report: pair it with
 // tests/status_page_longtask_probe.js, which watches the page in headless
 // Chrome and reports main-thread long tasks.
+//
+// This is debug tooling excluded from normal builds by the `hangrepro` build
+// tag; build it explicitly with `go build -tags hangrepro ./cmd/hangrepro`.
 //
 // Flags select the traffic shape:
 //

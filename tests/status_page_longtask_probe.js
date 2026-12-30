@@ -1,6 +1,7 @@
 // Long-task probe for the interactive status page. Point it at a running
-// session (cmd/hangrepro or a real `determined -interactive ... -exec`) and it
-// watches the page in headless Chrome for main-thread stalls — the direct
+// session (a real `determined -interactive ... -exec` or cmd/hangrepro built
+// with `go build -tags hangrepro ./cmd/hangrepro`) and it watches the page in
+// headless Chrome for main-thread stalls — the direct
 // cause of the browser's "wait or kill the page?" dialog, which Chrome shows
 // after the main thread stays blocked for several seconds.
 //
