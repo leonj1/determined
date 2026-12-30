@@ -117,7 +117,7 @@ func (o *MilestoneOrchestrator) verify(ctx context.Context, doc *MilestoneDocume
 		return models.OutcomeDroidFailed
 	}
 	o.phase(m.Number, len(doc.Milestones), state.PlanRevision, "verify")
-	verdict := o.invoke(ctx, verifyMilestonePrompt(m, o.build(ctx)), "PASS", "REPLAN")
+	verdict := o.invokeGuarded(ctx, verifyMilestonePrompt(m, o.build(ctx)), []string{o.cfg.MilestonesFile, o.cfg.StepsFile}, "PASS", "REPLAN")
 	if verdict.Token != "PASS" {
 		return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
 	}
@@ -208,9 +208,9 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 		if err := o.files.Remove(o.cfg.StepsFile); err != nil {
 			return models.OutcomeDroidFailed
 		}
-		o.invoke(ctx, elaboratePrompt(m, s.PlanRevision))
+		o.invokeGuarded(ctx, elaboratePrompt(m, s.PlanRevision), []string{o.cfg.MilestonesFile})
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "intent-check")
-		g := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
+		g := o.invokeGuarded(ctx, intentCheckPrompt(m), []string{o.cfg.MilestonesFile, o.cfg.StepsFile}, "PASS", "FAIL")
 		if g.Token == "PASS" {
 			*s = ApproveIntent(*s, m.Number)
 			if !o.saveState(*s) {
@@ -259,6 +259,50 @@ func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted .
 	return g
 }
 
+// invokeGuarded runs an outer phase invocation while restoring every file the
+// phase is not permitted to change. Restoring before returning means a gate
+// cannot check off work, weaken criteria, or pass changed files to the inner
+// orchestrator as its starting state.
+func (o *MilestoneOrchestrator) invokeGuarded(ctx context.Context, p string, extraPaths []string, accepted ...string) GateVerdict {
+	guard := NewTamperGuard(o.files, o.guardPaths(extraPaths...))
+	snapshot := guard.Snapshot()
+	verdict := o.invoke(ctx, p, accepted...)
+	restored := guard.RestoreTampered(snapshot)
+	o.reportTampering(restored)
+	return verdict
+}
+
+// guardPaths combines the milestone-wide protected documents with the paths
+// that the current phase must additionally preserve.
+func (o *MilestoneOrchestrator) guardPaths(extra ...string) []string {
+	paths := append([]string{}, o.cfg.ProtectedFiles...)
+	paths = append(paths, o.cfg.PlanFile)
+	paths = append(paths, extra...)
+	seen := map[string]bool{}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	return out
+}
+
+// reportTampering warns when an outer invocation rewrote a file its phase must
+// not change and records the reversion for later worker context.
+func (o *MilestoneOrchestrator) reportTampering(restored []string) {
+	for _, path := range restored {
+		fmt.Fprintf(o.terminal,
+			"determined: warning: tool modified protected file %s during a milestone gate; restored it\n", path)
+		note := fmt.Sprintf("- A milestone gate modified %s, which must not change during that phase; the change was reverted.\n", path)
+		if err := o.files.Append("FIXES.md", note); err != nil {
+			fmt.Fprintf(o.terminal, "determined: could not record tampering in FIXES.md: %v\n", err)
+		}
+	}
+}
+
 // replan asks the planning tool to revise the current and later milestones.
 func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) bool {
 	if o.cfg.MaxPlanRevisions > 0 && s.PlanRevision-1 >= o.cfg.MaxPlanRevisions {
@@ -268,7 +312,7 @@ func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument
 		return false
 	}
 	o.phase(n, len(d.Milestones), s.PlanRevision, "replan")
-	o.invoke(ctx, replanPrompt(n, reason, s.PlanRevision+1))
+	o.invokeGuarded(ctx, replanPrompt(n, reason, s.PlanRevision+1), []string{o.cfg.StepsFile})
 	content, e := o.files.Read(o.cfg.MilestonesFile)
 	if e != nil {
 		return false

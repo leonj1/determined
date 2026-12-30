@@ -12,10 +12,11 @@ type protectedFile struct {
 
 // TamperGuard detects and reverts tool modifications to the protocol files
 // that define the work's success criteria (the plan, tests, and BDD criteria).
-// STEPS.md is deliberately not guarded: checking boxes there is the tool's
-// job. The guard snapshots each protected file before an invocation and
-// restores any file whose content changed, so a tool cannot weaken its own
-// definition of done to pass verification.
+// STEPS.md is not guarded during ordinary execution: checking boxes there is
+// the tool's job. Read-only gates explicitly include it in their guard paths.
+// The guard snapshots each protected file before an invocation and restores
+// any file whose content changed, so a tool cannot weaken its own definition
+// of done to pass verification.
 type TamperGuard struct {
 	files FileStore
 	paths []string
