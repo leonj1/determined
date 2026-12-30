@@ -74,6 +74,9 @@ func Replan(s models.MilestoneState, from int) models.MilestoneState {
 			s.Milestones[k] = v
 		}
 	}
+	if !anyVerifiedMilestones(s) {
+		s.VerifiedCheckout = ""
+	}
 	return s
 }
 
@@ -98,6 +101,34 @@ func AllVerified(s models.MilestoneState) bool {
 		}
 	}
 	return true
+}
+
+// anyVerifiedMilestones reports whether any persisted milestone still claims
+// verification from an earlier run.
+func anyVerifiedMilestones(s models.MilestoneState) bool {
+	for _, v := range s.Milestones {
+		if v.Verified {
+			return true
+		}
+	}
+	return false
+}
+
+// clearMilestoneVerification returns a copy with all persisted verification
+// removed, so every milestone must be executed and verified in this checkout.
+func clearMilestoneVerification(s models.MilestoneState, d MilestoneDocument) models.MilestoneState {
+	s.Milestones = copyMilestoneStatuses(s.Milestones)
+	for key, value := range s.Milestones {
+		if value.Verified {
+			value.Verified = false
+			s.Milestones[key] = value
+		}
+	}
+	s.VerifiedCheckout = ""
+	if n, ok := NextMilestone(s, d); ok {
+		s.CurrentMilestone = n
+	}
+	return s
 }
 
 // LoadMilestoneState reads a persisted checkpoint when it exists.

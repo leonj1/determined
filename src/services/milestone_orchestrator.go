@@ -46,7 +46,7 @@ func InnerConfig(cfg models.Config) models.Config { return innerConfig(cfg) }
 
 // Run processes milestones in order until all verify or a bounded guard stops.
 func (o *MilestoneOrchestrator) Run(ctx context.Context) models.Outcome {
-	doc, state, outcome, ok := o.load()
+	doc, state, outcome, ok := o.loadWithContext(ctx)
 	if !ok {
 		return outcome
 	}
@@ -122,10 +122,14 @@ func (o *MilestoneOrchestrator) verify(ctx context.Context, doc *MilestoneDocume
 		return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
 	}
 	*state = MarkVerified(*state, m.Number)
+	o.checkpoint(ctx, m.Number, state.PlanRevision)
+	state.VerifiedCheckout = ""
+	if checkout, ok := o.checkoutFingerprint(ctx); ok {
+		state.VerifiedCheckout = checkout
+	}
 	if !o.saveState(*state) {
 		return models.OutcomeDroidFailed
 	}
-	o.checkpoint(ctx, m.Number, state.PlanRevision)
 	return models.OutcomeStopped
 }
 
@@ -142,6 +146,11 @@ func (o *MilestoneOrchestrator) replanVerification(ctx context.Context, doc *Mil
 
 // load validates the document and reconciles it with any persisted checkpoint.
 func (o *MilestoneOrchestrator) load() (MilestoneDocument, models.MilestoneState, models.Outcome, bool) {
+	return o.loadWithContext(context.Background())
+}
+
+// loadWithContext reconciles saved milestone verification against this checkout.
+func (o *MilestoneOrchestrator) loadWithContext(ctx context.Context) (MilestoneDocument, models.MilestoneState, models.Outcome, bool) {
 	c, e := o.files.Read(o.cfg.MilestonesFile)
 	if e != nil {
 		return MilestoneDocument{}, models.MilestoneState{}, models.OutcomeMissingFiles, false
@@ -163,11 +172,24 @@ func (o *MilestoneOrchestrator) load() (MilestoneDocument, models.MilestoneState
 		if !o.saveState(s) {
 			return d, s, models.OutcomeDroidFailed, false
 		}
-	} else if !sameMilestones(s, d) {
-		fmt.Fprintln(o.terminal, "determined: milestone document changed since last run; replanning state")
-		s = mergeMilestoneState(s, d)
-		if !o.saveState(s) {
-			return d, s, models.OutcomeDroidFailed, false
+	} else {
+		if !sameMilestones(s, d) {
+			fmt.Fprintln(o.terminal, "determined: milestone document changed since last run; replanning state")
+			s = mergeMilestoneState(s, d)
+			if !o.saveState(s) {
+				return d, s, models.OutcomeDroidFailed, false
+			}
+		}
+		if anyVerifiedMilestones(s) && !o.verifiedCheckoutMatches(ctx, s) {
+			fmt.Fprintln(o.terminal, "determined: saved milestone verification does not apply to this checkout; requiring fresh verification")
+			s = clearMilestoneVerification(s, d)
+			if err := o.files.Remove(o.cfg.StopFile); err != nil {
+				fmt.Fprintf(o.terminal, "determined: could not remove stale %s: %v\n", o.cfg.StopFile, err)
+				return d, s, models.OutcomeDroidFailed, false
+			}
+			if !o.saveState(s) {
+				return d, s, models.OutcomeDroidFailed, false
+			}
 		}
 	}
 	return d, s, models.OutcomeStopped, true
@@ -319,6 +341,9 @@ func mergeMilestoneState(old models.MilestoneState, d MilestoneDocument) models.
 		if ok && value.Verified && value.DefinitionHash == fresh.DefinitionHash {
 			next.Milestones[key] = value
 		}
+	}
+	if anyVerifiedMilestones(next) {
+		next.VerifiedCheckout = old.VerifiedCheckout
 	}
 	if n, ok := NextMilestone(next, d); ok {
 		next.CurrentMilestone = n
