@@ -14,15 +14,13 @@ import (
 // configurable "pending wait" answer, standing in for PlanStatusService.
 type fakeStallSink struct {
 	pending  bool
-	decision models.StallDecision
-	comment  string
+	guidance models.StallGuidance
 	calls    int
 }
 
-func (f *fakeStallSink) SubmitStallChoice(decision models.StallDecision, comment string) bool {
+func (f *fakeStallSink) SubmitStallChoice(guidance models.StallGuidance) bool {
 	f.calls++
-	f.decision = decision
-	f.comment = comment
+	f.guidance = guidance
 	return f.pending
 }
 
@@ -90,17 +88,18 @@ func TestServeStallChoiceRejectsOtherWithBlankComment(t *testing.T) {
 	}
 }
 
-func TestServeStallChoiceRelaysExactDecisionAndComment(t *testing.T) {
+func TestServeStallChoiceRelaysExactPromptIDDecisionAndComment(t *testing.T) {
 	sink := &fakeStallSink{pending: true}
-	rec := postStall(stallServer(sink), http.MethodPost, `{"decision":"other","comment":"skip SQLite"}`)
+	rec := postStall(stallServer(sink), http.MethodPost, `{"id":42,"decision":"other","comment":"skip SQLite"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("a valid choice should be 202, got %d", rec.Code)
 	}
 	if sink.calls != 1 {
 		t.Fatalf("expected exactly one relay to the sink, got %d", sink.calls)
 	}
-	if sink.decision != models.StallDecisionOther || sink.comment != "skip SQLite" {
-		t.Fatalf("expected the exact decision and comment relayed, got %q / %q", sink.decision, sink.comment)
+	want := models.StallGuidance{ID: 42, Decision: models.StallDecisionOther, Comment: "skip SQLite"}
+	if sink.guidance != want {
+		t.Fatalf("relayed guidance = %+v, want %+v", sink.guidance, want)
 	}
 }
 

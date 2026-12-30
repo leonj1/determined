@@ -1460,6 +1460,7 @@
   // and no choice double-submits. The next SSE snapshot clears
   // awaitingStallChoice and hides the modal.
   let stallPending = false;
+  let activeStallChoiceId = null;
   function stallButtons() {
     // The option buttons are rebuilt per snapshot, so collect them live rather
     // than from a fixed id list.
@@ -1477,13 +1478,13 @@
     status.hidden = false;
   }
   function submitStallChoice(decision, comment) {
-    if (stallPending) return;
+    if (stallPending || activeStallChoiceId === null) return;
     stallLock(true);
     el("stall-status").hidden = true;
     fetch("/stall/choice", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...sessionHeaders },
-      body: JSON.stringify({ decision, comment: comment || "" }),
+      body: JSON.stringify({ id: activeStallChoiceId, decision, comment: comment || "" }),
     }).then((response) => {
       stallLock(false);
       if (!response.ok) {
@@ -1530,11 +1531,13 @@
     const open = !!status.awaitingStallChoice;
     el("stall-modal").classList.toggle("open", open);
     if (!open) {
+      activeStallChoiceId = null;
       el("stall-status").hidden = true;
       el("stall-other-text").value = "";
       renderStallOptions([]);
       return;
     }
+    activeStallChoiceId = status.stallChoiceId ?? null;
     setText(el("stall-step"), status.stallChoicePrompt, "");
     renderStallOptions(status.stallChoiceOptions);
   }

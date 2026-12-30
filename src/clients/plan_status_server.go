@@ -89,10 +89,10 @@ type ExplainRequester interface {
 }
 
 // StallChoiceSink receives the page's tiebreak verdict for a stalled execute
-// run, reporting whether a run was parked waiting to receive it. The real
-// implementation is services.PlanStatusService.
+// run, reporting whether a run was parked waiting for that exact prompt. The
+// real implementation is services.PlanStatusService.
 type StallChoiceSink interface {
-	SubmitStallChoice(models.StallDecision, string) bool
+	SubmitStallChoice(models.StallGuidance) bool
 }
 
 // PromptResponseSink receives answers to the application-owned prompt shown
@@ -542,8 +542,8 @@ func (s *PlanStatusServer) serveStallChoice(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "stall choice requires a known decision and, for other, a non-blank comment", http.StatusBadRequest)
 		return
 	}
-	if !s.stallChoice.SubmitStallChoice(guidance.Decision, guidance.Comment) {
-		http.Error(w, "no run awaiting a stall choice", http.StatusConflict)
+	if !s.stallChoice.SubmitStallChoice(guidance) {
+		http.Error(w, "no matching active stall prompt", http.StatusConflict)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)

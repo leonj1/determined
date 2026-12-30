@@ -36,18 +36,22 @@ type StallOption struct {
 }
 
 // StallPrompt is everything the run hands the tiebreak modal: the stalled
-// step's title and the two recommendations to weigh side by side. Options
-// always holds exactly the accept-worker and hold-reviewer choices, in that
-// order; the modal renders the free-form field and Cancel separately.
+// step's title and the two recommendations to weigh side by side. ID is
+// assigned by the status service so a response can only resolve the exact
+// prompt it answers. Options always holds exactly the accept-worker and
+// hold-reviewer choices, in that order; the modal renders the free-form field
+// and Cancel separately.
 type StallPrompt struct {
+	ID        PromptID      `json:"id"`
 	StepTitle string        `json:"stepTitle"`
 	Options   []StallOption `json:"options"`
 }
 
 // StallGuidance is the resolved verdict the status page returns to the run.
-// Comment is the freehand instruction and is meaningful only for
-// StallDecisionOther.
+// ID identifies the stall prompt being answered. Comment is the freehand
+// instruction and is meaningful only for StallDecisionOther.
 type StallGuidance struct {
+	ID       PromptID      `json:"id"`
 	Decision StallDecision `json:"decision"`
 	Comment  string        `json:"comment"`
 }
