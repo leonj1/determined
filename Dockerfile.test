@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# Run the full test suite inside a container: Go unit tests + Node.js
+# Run the full test suite inside a container: Go unit tests (including the
+# executable Gherkin CLI scenarios under tests/features) + Node.js
 # browser-behaviour tests for the interactive status page.
 #
 #   docker build -f Dockerfile.test .
