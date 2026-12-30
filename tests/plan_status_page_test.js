@@ -359,6 +359,51 @@ test("the interactive quiz randomizes choices without losing the correct answer"
   assert.equal(browser.run(`quizScore()`), 1);
 });
 
+test("the quiz re-renders after regeneration with identical questions while repeated successes keep answers", () => {
+  const browser = createPageEnvironment();
+  const quiz = [{
+    question: "What changed?",
+    choices: ["Correct", "Second", "Third", "Fourth"],
+    correctIndex: 0,
+    rationale: "The explanation identifies the correct change.",
+    sourceSection: "Widget behavior",
+  }];
+  browser.run(`
+    Math.random = () => 0;
+    globalThis.quiz = ${JSON.stringify(quiz)};
+    renderQuiz({ quizPhase: "succeeded", quiz });
+  `);
+  const firstCard = browser.registry.get("quiz-card");
+  assert.equal(
+    collectDescendants(firstCard).filter((node) => node.tagName === "BUTTON")
+      .map((button) => button.textContent).join(","),
+    "Second,Third,Fourth,Correct",
+  );
+
+  browser.run(`answerQuiz(3)`);
+  assert.equal(browser.run(`quizScore()`), 1);
+
+  // A repeated succeeded status for the same quiz keeps the user's answer.
+  browser.run(`renderQuiz({ quizPhase: "succeeded", quiz })`);
+  assert.equal(browser.run(`quizAttempt.answers.length`), 1);
+  assert.equal(browser.run(`quizScore()`), 1);
+
+  // Regeneration clears the card.
+  browser.run(`renderQuiz({ quizPhase: "running", quiz })`);
+  assert.equal(browser.registry.get("quiz-card").children.length, 0);
+  assert.equal(browser.registry.get("quiz-state").textContent, "\u2699 Generating quiz\u2026");
+
+  // The next success renders fresh even though the questions are identical.
+  browser.run(`renderQuiz({ quizPhase: "succeeded", quiz })`);
+  const card = browser.registry.get("quiz-card");
+  assert.equal(card.children.length, 3, "the question, meta, and choices must render");
+  const buttons = collectDescendants(card).filter((node) => node.tagName === "BUTTON");
+  assert.deepEqual(buttons.map((button) => button.textContent),
+    ["Second", "Third", "Fourth", "Correct"]);
+  assert.equal(browser.run(`quizAttempt.answers.length`), 0);
+  assert.equal(browser.run(`quizAttempt.questions[0].question`), "What changed?");
+});
+
 test("direct explanation hashes scroll after markdown renders", () => {
   const browser = createPageEnvironment({ pathname: "/explain", hash: "#explain--widget-behavior" });
   browser.run(`renderExplanation({ explainPhase: "succeeded", explanation: "Intro.\\n\\n## Widget behavior\\n\\nDetails." })`);
