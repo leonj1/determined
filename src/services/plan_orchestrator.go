@@ -383,11 +383,14 @@ func (o *PlanOrchestrator) confirmAssumptions(ctx context.Context) (models.Outco
 	if assumptionsConfirmed(answer) {
 		return models.OutcomePlanReady, false
 	}
-	o.annotateAndRepublish(ctx, models.Annotation{
+	if outcome, stop := o.annotateAndRepublish(ctx, models.Annotation{
 		Section: models.AnnotationSectionPlan,
 		Target:  "Assumptions",
 		Comment: answer,
-	}, false)
+	}, false); stop {
+		fmt.Fprintln(o.terminal, "determined: the assumptions correction was not applied; stopping before assessment so the unchanged plan is not approved")
+		return outcome, true
+	}
 	return models.OutcomePlanReady, false
 }
 
@@ -1191,24 +1194,28 @@ func (o *PlanOrchestrator) applyAnnotation(ctx context.Context, annotation model
 // The assumptions-correction round passes withDemo=false: it runs before the
 // refine loop rewrites the plan, and Run regenerates the demo once after
 // planning succeeds, so a demo generated here would be discarded unused.
-func (o *PlanOrchestrator) annotateAndRepublish(ctx context.Context, annotation models.Annotation, withDemo bool) {
+// It reports the terminal outcome and whether the caller must stop; callers
+// that depend on the correction must not continue when staging or applying the
+// annotation failed.
+func (o *PlanOrchestrator) annotateAndRepublish(ctx context.Context, annotation models.Annotation, withDemo bool) (models.Outcome, bool) {
 	if err := o.files.Write(o.cfg.AnnotationFile, annotationDocument(annotation, o.cfg)); err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not write %s: %v\n", o.cfg.AnnotationFile, err)
-		return
+		return models.OutcomeDroidFailed, true
 	}
-	if _, stop := o.runInvocation(ctx, o.cfg.AnnotateInvocation, "applying annotation"); stop {
-		return
+	if outcome, stop := o.runInvocation(ctx, o.cfg.AnnotateInvocation, "applying annotation"); stop {
+		return outcome, true
 	}
 	o.files.Remove(o.cfg.AnnotationFile)
 	o.reportGoal()
 	if annotation.Section == models.AnnotationSectionGoal {
 		o.rebuildFromGoal(ctx)
-		return
+		return models.OutcomePlanReady, false
 	}
 	if annotation.Section == models.AnnotationSectionPlan && withDemo {
 		o.refreshDemo(ctx)
 	}
 	o.reportPlan()
+	return models.OutcomePlanReady, false
 }
 
 // rebuildFromGoal discards the plan documents and demo derived from the
