@@ -115,12 +115,28 @@ func LoadMilestoneState(f FileStore, path string) (models.MilestoneState, bool, 
 }
 
 // SaveMilestoneState atomically exposes the JSON representation through FileStore.
+// Stores that support rename write a same-directory temporary file first, so a
+// failed write leaves the last valid checkpoint intact.
 func SaveMilestoneState(f FileStore, path string, s models.MilestoneState) error {
 	b, e := json.MarshalIndent(s, "", "  ")
 	if e != nil {
 		return e
 	}
-	if e = f.Write(path, string(b)+"\n"); e != nil {
+	content := string(b) + "\n"
+	rename, ok := f.(interface{ Rename(oldpath, newpath string) error })
+	if !ok {
+		if e = f.Write(path, content); e != nil {
+			return fmt.Errorf("save milestone state: %w", e)
+		}
+		return nil
+	}
+	temp := path + ".tmp"
+	if e = f.Write(temp, content); e != nil {
+		_ = f.Remove(temp)
+		return fmt.Errorf("save milestone state: %w", e)
+	}
+	if e = rename.Rename(temp, path); e != nil {
+		_ = f.Remove(temp)
 		return fmt.Errorf("save milestone state: %w", e)
 	}
 	return nil
