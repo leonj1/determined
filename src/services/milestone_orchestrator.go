@@ -259,12 +259,17 @@ func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted .
 	return g
 }
 
-// replan asks the planning tool to revise the current and later milestones.
+// replan asks the planning tool to revise the current and later milestones,
+// rejecting output that edits an earlier milestone definition.
 func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) bool {
 	if o.cfg.MaxPlanRevisions > 0 && s.PlanRevision-1 >= o.cfg.MaxPlanRevisions {
 		if err := o.files.Append("NOTES.md", "\nMilestone plan revision cap reached.\n"); err != nil {
 			fmt.Fprintf(o.terminal, "determined: %v\n", err)
 		}
+		return false
+	}
+	original, err := o.files.Read(o.cfg.MilestonesFile)
+	if err != nil {
 		return false
 	}
 	o.phase(n, len(d.Milestones), s.PlanRevision, "replan")
@@ -275,6 +280,10 @@ func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument
 	}
 	next, e := ParseMilestones(content)
 	if e != nil {
+		return false
+	}
+	if changed, rejected := backwardMilestoneChange(*d, next, n); rejected {
+		o.restoreRejectedReplan(changed, original)
 		return false
 	}
 	*s = Replan(*s, n)
@@ -294,6 +303,39 @@ func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument
 	}
 	*d = next
 	return o.saveState(*s)
+}
+
+// backwardMilestoneChange returns the first milestone before from that the
+// replanner changed, added, or removed.
+func backwardMilestoneChange(old, next MilestoneDocument, from int) (int, bool) {
+	for _, m := range old.Milestones {
+		if m.Number >= from {
+			continue
+		}
+		updated, ok := next.Find(m.Number)
+		if !ok || milestoneDefinitionHash(updated) != milestoneDefinitionHash(m) {
+			return m.Number, true
+		}
+	}
+	for _, m := range next.Milestones {
+		if m.Number >= from {
+			continue
+		}
+		if _, ok := old.Find(m.Number); !ok {
+			return m.Number, true
+		}
+	}
+	return 0, false
+}
+
+// restoreRejectedReplan puts the prior forward-only document back after a
+// backward edit is rejected.
+func (o *MilestoneOrchestrator) restoreRejectedReplan(n int, original string) {
+	if err := o.files.Write(o.cfg.MilestonesFile, original); err != nil {
+		fmt.Fprintf(o.terminal, "determined: rejected replan changing earlier milestone %d; restore failed: %v\n", n, err)
+		return
+	}
+	fmt.Fprintf(o.terminal, "determined: rejected replan changing, adding, or removing earlier milestone %d; restored %s\n", n, o.cfg.MilestonesFile)
 }
 
 // sameMilestones compares every execution-relevant milestone definition.
