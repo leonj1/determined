@@ -1612,6 +1612,31 @@ func TestPlanStopsWhenBudgetExhausted(t *testing.T) {
 	}
 }
 
+func TestPlanStopsRetryingWhenBudgetExpires(t *testing.T) {
+	fs := newFakeFileStore()
+	clock := &fakeClock{now: time.Now()}
+	cfg := planConfig(200 * time.Millisecond)
+	cfg.MaxConsecutiveFailures = 3
+	runner := &fakeRunner{script: func(int, io.Writer) error {
+		clock.advance(300 * time.Millisecond)
+		return errors.New("pi: exit status 7")
+	}}
+	var terminal strings.Builder
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, clock, &fakeLogSink{}, &terminal, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeBudgetExceeded || outcome.ExitCode() != 1 {
+		t.Fatalf("expected budget exhaustion (exit 1), got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 1 {
+		t.Fatalf("expected no retry after the deadline expired, got %d calls", runner.calls)
+	}
+	if !strings.Contains(terminal.String(), "planning budget exhausted") {
+		t.Fatalf("expected the terminal to report budget exhaustion, got:\n%s", terminal.String())
+	}
+}
+
 func TestPlanInterruptedByCancelledContext(t *testing.T) {
 	fs := newFakeFileStore()
 	ctx, cancel := context.WithCancel(context.Background())
