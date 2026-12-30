@@ -9,6 +9,8 @@ import (
 )
 
 var profileLine = regexp.MustCompile(`(?im)^\*\*(Task type|Risk tags|Reviews required):\*\*\s*(.+)$`)
+var profileHeading = regexp.MustCompile(`(?i)^\s{0,3}##\s+review\s+profile\s*#*\s*$`)
+var profileSectionEnd = regexp.MustCompile(`^\s{0,3}#{1,2}\s+`)
 
 var sizeBudgets = map[models.PlanSize]int{
 	models.PlanSizeTrivial: 1, models.PlanSizeSmall: 2,
@@ -29,7 +31,7 @@ func ReviewProfileOf(plan string) models.ReviewProfile {
 		size = models.PlanSizeLarge
 	}
 	p := models.ReviewProfile{Size: size}
-	for _, match := range profileLine.FindAllStringSubmatch(plan, -1) {
+	for _, match := range profileLine.FindAllStringSubmatch(reviewProfileSection(plan), -1) {
 		values := csvValues(match[2])
 		switch strings.ToLower(match[1]) {
 		case "task type":
@@ -42,6 +44,56 @@ func ReviewProfileOf(plan string) models.ReviewProfile {
 	}
 	p.RequiredSpecialists = SpecialistsFor(p)
 	return p
+}
+
+// reviewProfileSection returns only the unfenced lines under `## Review profile`,
+// ending at the next top-level heading.
+func reviewProfileSection(plan string) string {
+	var lines []string
+	inSection, fence := false, ""
+	for _, line := range strings.Split(plan, "\n") {
+		var fenced bool
+		fence, fenced = scanFence(fence, line)
+		if fenced {
+			continue
+		}
+		if inSection && profileSectionEnd.MatchString(line) {
+			break
+		}
+		if !inSection {
+			inSection = profileHeading.MatchString(line)
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// scanFence updates the active markdown code fence and reports whether the
+// line belongs to a fenced block, including its opening and closing markers.
+func scanFence(fence, line string) (string, bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 || len(trimmed) < 3 {
+		return fence, fence != ""
+	}
+	char := trimmed[0]
+	if char != '`' && char != '~' {
+		return fence, fence != ""
+	}
+	run := 0
+	for run < len(trimmed) && trimmed[run] == char {
+		run++
+	}
+	if run < 3 {
+		return fence, fence != ""
+	}
+	if fence == "" {
+		return strings.Repeat(string(char), run), true
+	}
+	if char == fence[0] && run >= len(fence) && strings.TrimSpace(trimmed[run:]) == "" {
+		return "", true
+	}
+	return fence, true
 }
 
 // SpecialistsFor unions explicit and tag-derived reviews with the size baseline.
