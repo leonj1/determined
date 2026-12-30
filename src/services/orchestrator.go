@@ -1193,8 +1193,9 @@ func quizPrompt(cfg models.Config) string {
 		`{"questions":[{"question":"What changed?","choices":["A","B","C","D"],` +
 		`"correctIndex":0,"rationale":"One sentence explaining the answer.",` +
 		`"sourceSection":"Exact heading text"}]}. ` +
-		"Create exactly 5 questions with exactly 4 non-empty choices each. Use a zero-based correctIndex " +
-		"from 0 through 3 and a non-empty one-sentence rationale for every question. Every question must include " +
+		"Create exactly 5 questions with exactly 4 choices each. Every choice must be non-empty and use distinct " +
+		"answer text; never repeat a choice within a question, even when a repeated copy only has extra whitespace. " +
+		"Use a zero-based correctIndex from 0 through 3 and a non-empty one-sentence rationale for every question. Every question must include " +
 		"sourceSection copied verbatim from one of the explanation's `##` headings. The file must contain only the JSON object. " +
 		"Do not modify any other file, implement anything, or create STOP.md."
 }
