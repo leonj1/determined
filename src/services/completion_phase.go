@@ -49,11 +49,33 @@ func (o *Orchestrator) runCompletionPhase(ctx context.Context) (models.Outcome, 
 	if !result.succeeded && !result.skipped {
 		return models.OutcomeStopped, false
 	}
+	complete, err := o.completionStepsComplete()
+	if err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.StepsFile, err)
+		o.deletePrematureStop()
+		return models.OutcomeDroidFailed, true
+	}
+	if !complete {
+		o.deletePrematureStop()
+		return models.OutcomeStopped, false
+	}
 	if err := o.files.Write(o.cfg.StopFile, "determined: goal, audit, and required reviews satisfied\n"); err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not create %s: %v\n", o.cfg.StopFile, err)
 		return models.OutcomeDroidFailed, true
 	}
 	return models.OutcomeStopped, true
+}
+
+// completionStepsComplete re-reads STEPS.md after the file-writing docs pass.
+// Unreadable steps are reported separately so the caller can abort instead of
+// relying on a stale snapshot, and an empty or unparseable file is not
+// complete.
+func (o *Orchestrator) completionStepsComplete() (bool, error) {
+	content, err := o.files.Read(o.cfg.StepsFile)
+	if err != nil {
+		return false, err
+	}
+	return AllStepsComplete(ParseSteps(content)), nil
 }
 
 func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) {
@@ -179,8 +201,36 @@ func (o *Orchestrator) noteOpenRemediations() {
 }
 
 func (o *Orchestrator) invokeReadOnly(ctx context.Context, prompt string, progress progressMessage) invocationResult {
+	return o.invokeGuardingProtocolFiles(ctx, prompt, progress, o.cfg.StepsFile)
+}
+
+// invokeDocumentation runs the completion-phase documentation pass. The pass
+// may write documentation, so other files remain writable, but the protocol
+// files it must not touch — the configured protected files, STEPS.md, and
+// STOP.md — are guarded and any modification is reverted before completion is
+// revalidated.
+func (o *Orchestrator) invokeDocumentation(ctx context.Context, prompt string, progress progressMessage) invocationResult {
+	return o.invokeGuardingProtocolFiles(ctx, prompt, progress, o.cfg.StepsFile, o.cfg.StopFile)
+}
+
+func (o *Orchestrator) invokeGuardingProtocolFiles(ctx context.Context, prompt string, progress progressMessage, extra ...string) invocationResult {
 	guard := o.guard
-	paths := append(append([]string{}, o.cfg.ProtectedFiles...), o.cfg.StepsFile)
+	paths := append([]string{}, o.cfg.ProtectedFiles...)
+	for _, path := range extra {
+		if path == "" {
+			continue
+		}
+		seen := false
+		for _, existing := range paths {
+			if existing == path {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			paths = append(paths, path)
+		}
+	}
 	o.guard = NewTamperGuard(o.files, paths)
 	result := o.invoke(ctx, prompt, progress)
 	o.guard = guard
