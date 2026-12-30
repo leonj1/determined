@@ -95,6 +95,41 @@ func TestMilestoneDefinitionChangeInvalidatesVerifiedState(t *testing.T) {
 	}
 }
 
+func TestMilestonePrerequisiteChangeInvalidatesDependentVerification(t *testing.T) {
+	oldDoc, err := ParseMilestones(
+		"## Milestone 1: input\nGoal: produce CSV\nWorking state: CSV invoice\nRisks retired: none\nDepends on: none\n\n" +
+			"## Milestone 2: export\nGoal: export the invoice\nWorking state: export exists\nRisks retired: none\nDepends on: 1\n\n" +
+			"## Milestone 3: publish\nGoal: publish the export\nWorking state: publish exists\nRisks retired: none\nDepends on: 2\n\n" +
+			"## Milestone 4: docs\nGoal: document the flow\nWorking state: docs updated\nRisks retired: none\nDepends on: none\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newDoc, err := ParseMilestones(
+		"## Milestone 1: input\nGoal: produce JSON\nWorking state: JSON invoice\nRisks retired: none\nDepends on: none\n\n" +
+			"## Milestone 2: export\nGoal: export the invoice\nWorking state: export exists\nRisks retired: none\nDepends on: 1\n\n" +
+			"## Milestone 3: publish\nGoal: publish the export\nWorking state: publish exists\nRisks retired: none\nDepends on: 2\n\n" +
+			"## Milestone 4: docs\nGoal: document the flow\nWorking state: docs updated\nRisks retired: none\nDepends on: none\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewMilestoneState(oldDoc)
+	for _, n := range []int{1, 2, 3, 4} {
+		state = MarkVerified(state, n)
+	}
+	merged := mergeMilestoneState(state, newDoc)
+	for _, key := range []string{"1", "2", "3"} {
+		if merged.Milestones[key].Verified {
+			t.Fatalf("milestone %s must not stay verified after its prerequisite changed", key)
+		}
+	}
+	if merged.Milestones["2"].ApprovedRevision != 0 || merged.Milestones["2"].IntentChecked {
+		t.Fatalf("invalidated dependent milestone 2 must require a fresh intent check, got %+v", merged.Milestones["2"])
+	}
+	if !merged.Milestones["4"].Verified {
+		t.Fatal("independent unchanged milestone must keep its verification")
+	}
+}
+
 func TestMilestoneRunStopsWhenInitialStateCannotPersist(t *testing.T) {
 	files := &reviewFileStore{data: map[string]string{"MILESTONES.md": "## Milestone 1: first\nGoal: ship\nWorking state: works\nRisks retired: none\nDepends on: none\n"}, readError: map[string]error{}, writeErr: errors.New("disk full")}
 	cfg := models.Config{MilestonesFile: "MILESTONES.md", MilestoneStateFile: ".determined/milestones.json"}
