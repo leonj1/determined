@@ -117,7 +117,11 @@ func (o *MilestoneOrchestrator) verify(ctx context.Context, doc *MilestoneDocume
 		return models.OutcomeDroidFailed
 	}
 	o.phase(m.Number, len(doc.Milestones), state.PlanRevision, "verify")
-	verdict := o.invoke(ctx, verifyMilestonePrompt(m, o.build(ctx)), "PASS", "REPLAN")
+	check := o.build(ctx)
+	verdict := o.invoke(ctx, verifyMilestonePrompt(m, check.output), "PASS", "REPLAN")
+	if !check.passed && (verdict.Token != "REPLAN" || verdict.Rationale == "") {
+		return o.replanVerification(ctx, doc, state, m.Number, "automated build/test checks failed")
+	}
 	if verdict.Token != "PASS" {
 		return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
 	}
@@ -338,19 +342,26 @@ func (o *MilestoneOrchestrator) readDivergence() (string, error) {
 	return c, nil
 }
 
-// build runs the default Go verification commands through the injected runner.
-func (o *MilestoneOrchestrator) build(ctx context.Context) string {
+// automatedCheck carries the build/test outcome independently of its output.
+type automatedCheck struct {
+	passed bool
+	output string
+}
+
+// build runs the default Go verification commands and reports their outcome
+// separately from their captured output.
+func (o *MilestoneOrchestrator) build(ctx context.Context) automatedCheck {
 	if !o.files.Exists("go.mod") {
-		return "No automated check was run."
+		return automatedCheck{passed: true, output: "No automated check was run."}
 	}
 	var output bytes.Buffer
 	if err := o.runner.Run(ctx, models.Invocation{Binary: "go", Args: []string{"build", "./..."}}, &output); err != nil {
-		return output.String() + "\n" + err.Error()
+		return automatedCheck{output: output.String() + "\n" + err.Error()}
 	}
 	if err := o.runner.Run(ctx, models.Invocation{Binary: "go", Args: []string{"test", "./..."}}, &output); err != nil {
-		return output.String() + "\n" + err.Error()
+		return automatedCheck{output: output.String() + "\n" + err.Error()}
 	}
-	return output.String()
+	return automatedCheck{passed: true, output: output.String()}
 }
 
 // checkpoint commits a verified milestone through the injected runner.
