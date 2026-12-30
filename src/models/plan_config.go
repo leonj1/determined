@@ -31,6 +31,11 @@ type PlanConfig struct {
 	// failure aborts immediately (no retry).
 	MaxConsecutiveFailures int
 
+	// MaxIterationDuration bounds a single planning or review tool invocation;
+	// one that runs longer is killed and counts as a failed invocation toward
+	// MaxConsecutiveFailures. 0 means unlimited.
+	MaxIterationDuration time.Duration
+
 	GoalFile       string // where the goal is written (GOAL.md)
 	QuestionsFile  string // where the tool writes clarifying questions (QUESTIONS.md)
 	AnswersFile    string // where determined appends the Q&A history (ANSWERS.md)

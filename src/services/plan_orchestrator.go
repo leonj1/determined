@@ -705,19 +705,37 @@ func (o *PlanOrchestrator) attemptInvocation(
 		defer statusLog.Flush()
 		out = io.MultiWriter(out, statusLog)
 	}
-	// The invocation gets its own cancellable context, registered with the
-	// task controller so the status page's Skip and Stop can kill just this
-	// child process.
-	runCtx, cancel := context.WithCancel(ctx)
+	// The invocation gets its own cancellable context, bounded by the
+	// configured per-invocation timeout and registered with the task
+	// controller so the status page's Skip and Stop can kill just this child
+	// process.
+	runCtx, cancel := o.invocationContext(ctx)
 	defer cancel()
 	if o.control != nil {
 		o.control.BeginTask(cancel)
 	}
-	if err := o.runner.Run(runCtx, inv, out); err != nil {
-		fmt.Fprintf(out, "determined: tool invocation failed: %v\n", err)
-		return err
+	runErr := o.runner.Run(runCtx, inv, out)
+	if runErr == nil && runCtx.Err() != nil {
+		runErr = runCtx.Err()
+	}
+	if runErr != nil {
+		fmt.Fprintf(out, "determined: tool invocation failed: %v\n", runErr)
+		return runErr
 	}
 	return nil
+}
+
+// invocationContext bounds a single planning or review invocation by
+// cfg.MaxIterationDuration so a hung tool cannot hang planning forever. An
+// expired invocation surfaces to recordFailure as an ordinary retryable
+// failure because recordFailure checks the parent ctx, not this one. The
+// context is always independently cancellable so the status page's Skip and
+// Stop can kill just this invocation.
+func (o *PlanOrchestrator) invocationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if o.cfg.MaxIterationDuration <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, o.cfg.MaxIterationDuration)
 }
 
 // recordFailure decides what a failed invocation means for the run. An

@@ -1833,3 +1833,129 @@ func TestPlanRefineRelaysAssessorQuestionsInCreateMode(t *testing.T) {
 		t.Fatal("expected QUESTIONS.md cleared before the refine invocation")
 	}
 }
+
+// deadlineRunner has access to the invocation context so tests can model a
+// tool that waits out, and then ignores, its per-invocation deadline.
+type deadlineRunner struct {
+	calls  int
+	script func(call int, ctx context.Context)
+}
+
+func (r *deadlineRunner) Run(ctx context.Context, _ models.Invocation, _ io.Writer) error {
+	r.calls++
+	r.script(r.calls, ctx)
+	return nil
+}
+
+// waitForDeadline blocks until the invocation context expires, falling back to
+// a bounded delay so a missing deadline fails the test instead of hanging it.
+func waitForDeadline(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestPlanningInvocationTimeoutRejectsLateArtifact(t *testing.T) {
+	fs := newFakeFileStore()
+	cfg := planConfig(0)
+	cfg.MaxIterationDuration = 10 * time.Millisecond
+	cfg.MaxConsecutiveFailures = 1
+	runner := &deadlineRunner{script: func(_ int, ctx context.Context) {
+		waitForDeadline(ctx)
+		// Model a slow planner that writes plan artifacts past the deadline and
+		// then exits successfully; the expired invocation must still count as a
+		// tool failure.
+		fs.Write("PLAN.md", "# late plan")
+		fs.Write("STEPS.md", "- [ ] late step")
+		fs.Write("TESTS.md", validTestsDoc)
+	}}
+	var terminal strings.Builder
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeDroidFailed || outcome.ExitCode() != 1 {
+		t.Fatalf("expected an expired planning invocation to abort as a tool failure, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 1 {
+		t.Fatalf("expected one timed-out attempt under a failure cap of 1, got %d", runner.calls)
+	}
+	if !strings.Contains(terminal.String(), "tool invocation failed") {
+		t.Fatalf("expected the terminal to report the failed invocation, got:\n%s", terminal.String())
+	}
+}
+
+func TestPlanReviewInvocationTimeoutCountsAsFailure(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", "existing plan")
+	fs.Write("STEPS.md", "existing steps")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := reviewConfig()
+	cfg.MaxIterationDuration = 10 * time.Millisecond
+	cfg.MaxConsecutiveFailures = 1
+	runner := &deadlineRunner{script: func(_ int, ctx context.Context) {
+		waitForDeadline(ctx)
+		fs.Write("REFINEMENTS.md", "NONE")
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeDroidFailed || outcome.ExitCode() != 1 {
+		t.Fatalf("expected an expired plan-review invocation to abort as a tool failure, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 1 {
+		t.Fatalf("expected one timed-out review attempt, got %d", runner.calls)
+	}
+}
+
+func TestRefinementInvocationTimeoutCountsAsFailure(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", "existing plan")
+	fs.Write("STEPS.md", "- [ ] existing step")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 2
+	cfg.MaxIterationDuration = 10 * time.Millisecond
+	cfg.MaxConsecutiveFailures = 1
+	runner := &deadlineRunner{script: func(call int, ctx context.Context) {
+		switch call {
+		case 1:
+			fs.Write("REFINEMENTS.md", "- Tighten the step")
+		case 2:
+			waitForDeadline(ctx)
+			fs.Write("PLAN.md", "# late plan")
+		case 3:
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeDroidFailed || outcome.ExitCode() != 1 {
+		t.Fatalf("expected an expired refinement invocation to abort as a tool failure, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 2 {
+		t.Fatalf("expected assessment plus one timed-out refine attempt (2 calls), got %d", runner.calls)
+	}
+}
+
+func TestZeroMaxIterationDurationKeepsPlanningUnlimited(t *testing.T) {
+	fs := newFakeFileStore()
+	cfg := planConfig(0)
+	cfg.MaxIterationDuration = 0
+	runner := &fakeRunner{script: func(_ int, _ io.Writer) error {
+		time.Sleep(20 * time.Millisecond)
+		fs.Write("PLAN.md", "the plan")
+		fs.Write("STEPS.md", "the steps")
+		fs.Write("TESTS.md", validTestsDoc)
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	if outcome := o.Run(context.Background()); outcome != models.OutcomePlanReady {
+		t.Fatalf("expected a zero timeout to leave planning unlimited, got %v", outcome)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -791,8 +792,8 @@ func TestResumedSessionSeedsDocumentsAndShowsPlanningSucceeded(t *testing.T) {
 func TestAssembledPlanConfigsCarryRealignInvocation(t *testing.T) {
 	tool := models.ClaudeTool{}
 	configs := map[string]models.PlanConfig{
-		"create": createPlanConfig(tool, "goal", models.PlanModeStandard, 0, 3, 3),
-		"review": reviewPlanConfig(tool, 0, 3, 3),
+		"create": createPlanConfig(tool, "goal", models.PlanModeStandard, 0, 0, 3, 3),
+		"review": reviewPlanConfig(tool, 0, 0, 3, 3),
 	}
 	for name, cfg := range configs {
 		invocation := cfg.RealignInvocation
@@ -806,10 +807,85 @@ func TestAssembledPlanConfigsCarryRealignInvocation(t *testing.T) {
 }
 
 func TestCreatePlanConfigCarriesSimplifyInvocation(t *testing.T) {
-	cfg := createPlanConfig(models.ClaudeTool{}, "goal", models.PlanModeStandard, 0, 3, 3)
+	cfg := createPlanConfig(models.ClaudeTool{}, "goal", models.PlanModeStandard, 0, 0, 3, 3)
 
 	if cfg.SimplifyInvocation.Binary == "" ||
 		!strings.Contains(strings.Join(cfg.SimplifyInvocation.Args, " "), "Simplifications") {
 		t.Fatalf("create config lacks simplify invocation: %+v", cfg.SimplifyInvocation)
+	}
+}
+
+func TestPlanConfigsCarryMaxIterationDuration(t *testing.T) {
+	tool := models.ClaudeTool{}
+	timeout := 50 * time.Millisecond
+	configs := map[string]models.PlanConfig{
+		"create": createPlanConfig(tool, "goal", models.PlanModeStandard, time.Hour, timeout, 3, 3),
+		"review": reviewPlanConfig(tool, time.Hour, timeout, 3, 3),
+	}
+	for name, cfg := range configs {
+		if cfg.MaxIterationDuration != timeout {
+			t.Fatalf("%s config max iteration duration = %v, want %v", name, cfg.MaxIterationDuration, timeout)
+		}
+	}
+	if got := createPlanConfig(tool, "goal", models.PlanModeStandard, 0, 0, 3, 3).MaxIterationDuration; got != 0 {
+		t.Fatalf("zero max iteration duration = %v, want 0 (unlimited)", got)
+	}
+}
+
+func TestCLIPlanningInvocationRespectsMaxIterationDuration(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell stand-in for the pi tool")
+	}
+	testBinary, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatalf("resolve test binary: %v", err)
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.Mkdir(binDir, 0o755); err != nil {
+		t.Fatalf("create fake tool directory: %v", err)
+	}
+	marker := filepath.Join(dir, "late-write-marker")
+	pi := filepath.Join(binDir, "pi")
+	script := "#!/bin/sh\n" +
+		"sleep 2 >/dev/null 2>&1\n" +
+		"printf '# late plan\\n' > PLAN.md\n" +
+		": > \"$DETERMINED_TEST_MARKER\"\n" +
+		"exit 0\n"
+	if err := os.WriteFile(pi, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake pi: %v", err)
+	}
+	args := []string{
+		"-plan", "Add unit conversion",
+		"-tool", "pi",
+		"-max-iteration-duration", "50ms",
+		"-max-consecutive-failures", "1",
+	}
+	command := exec.Command(testBinary, "-test.run=^TestCLIProcess$")
+	command.Dir = dir
+	command.Env = append(os.Environ(),
+		cliArgsEnvironment+"="+strings.Join(args, "\t"),
+		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DETERMINED_TEST_MARKER="+marker,
+	)
+	output, err := command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected planning to abort at the 50ms deadline, got success:\n%s", output)
+	}
+	exitError, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("run determined: %v", err)
+	}
+	if exitError.ExitCode() != 1 {
+		t.Fatalf("exit code = %d, want 1; output:\n%s", exitError.ExitCode(), output)
+	}
+	if !strings.Contains(string(output), "tool invocation failed") {
+		t.Fatalf("output should report the timed-out invocation as a failure:\n%s", output)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "PLAN.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("slow planner wrote PLAN.md after the deadline: stat err = %v", statErr)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("slow planner wrote its completion marker after the deadline: stat err = %v", statErr)
 	}
 }

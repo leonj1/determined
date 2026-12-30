@@ -181,15 +181,15 @@ func main() {
 			return runLoop(ctx, executionTool, *budget, *maxStalled, *maxFailures, *remediationBudget, *maxIterationDuration, *stepMaxRuntime, *verify, *stepSimplicity, *specializedReviews, *gitCheckpoint, *tieBreaker, status, clock, logs, milestoneCfg)
 		}
 		if *reviewPlan {
-			outcome = runReviewPlan(ctx, selected, *budget, *maxStepPasses, *maxFailures, clock, logs)
+			outcome = runReviewPlan(ctx, selected, *budget, *maxIterationDuration, *maxStepPasses, *maxFailures, clock, logs)
 		} else if *plan != "" {
-			outcome = runPlan(ctx, selected, planInput(*plan, flag.Args()), planMode, *budget, *maxStepPasses, *maxFailures, *interactive, executing, *statusHost, executor, clock, logs, *milestones)
+			outcome = runPlan(ctx, selected, planInput(*plan, flag.Args()), planMode, *budget, *maxIterationDuration, *maxStepPasses, *maxFailures, *interactive, executing, *statusHost, executor, clock, logs, *milestones)
 			if shouldExecuteAfterPlan(executing, *interactive, outcome) &&
 				approveExecution(ctx, clients.NewStdinPrompter(os.Stdout, os.Stdin)) {
 				outcome = runHeadlessExec(ctx, executionTool, *statusHost, executor, clock)
 			}
 		} else if *interactive {
-			outcome = runInteractiveExec(ctx, selected, *budget, *maxFailures, *statusHost, executor, clock, logs)
+			outcome = runInteractiveExec(ctx, selected, *budget, *maxIterationDuration, *maxFailures, *statusHost, executor, clock, logs)
 		} else {
 			outcome = runHeadlessExec(ctx, executionTool, *statusHost, executor, clock)
 		}
@@ -447,7 +447,7 @@ func refinePasses(mode models.PlanMode, configured int) int {
 
 // createPlanConfig builds the complete planning protocol configuration used by
 // both new plans and resumed interactive execution sessions.
-func createPlanConfig(tool models.Tool, goal string, mode models.PlanMode, budget time.Duration, maxStepPasses, maxFailures int, milestoneArgs ...bool) models.PlanConfig {
+func createPlanConfig(tool models.Tool, goal string, mode models.PlanMode, budget, maxIterationDuration time.Duration, maxStepPasses, maxFailures int, milestoneArgs ...bool) models.PlanConfig {
 	milestones := len(milestoneArgs) > 0 && milestoneArgs[0]
 	prompts := services.PlanningPrompts(mode)
 	if milestones {
@@ -457,7 +457,8 @@ func createPlanConfig(tool models.Tool, goal string, mode models.PlanMode, budge
 		Milestones: milestones, MilestonesFile: "MILESTONES.md",
 		Operation: models.PlanOperationCreate, Goal: goal,
 		Invocation: tool.Invocation(prompts.Plan), Budget: budget,
-		AssessInvocation: tool.Invocation(prompts.Assess), RefineInvocation: tool.Invocation(prompts.Refine),
+		MaxIterationDuration: maxIterationDuration,
+		AssessInvocation:     tool.Invocation(prompts.Assess), RefineInvocation: tool.Invocation(prompts.Refine),
 		SimplifyInvocation: tool.Invocation(prompts.Simplify),
 		TestsInvocation:    tool.Invocation(prompts.Tests), AlignInvocation: tool.Invocation(prompts.Align),
 		RealignInvocation:  tool.Invocation(prompts.Realign),
@@ -626,8 +627,8 @@ func runUpdateCommand() {
 // questions to the user until a plan is produced. With interactive set, a
 // local web server shows the session live. Executing selects automatic live
 // execution; otherwise the page offers its Implement button after planning.
-func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.PlanMode, budget time.Duration, maxStepPasses, maxFailures int, interactive, executing bool, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink, milestoneArgs ...bool) models.Outcome {
-	cfg := createPlanConfig(tool, goal, mode, budget, maxStepPasses, maxFailures, milestoneArgs...)
+func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.PlanMode, budget, maxIterationDuration time.Duration, maxStepPasses, maxFailures int, interactive, executing bool, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink, milestoneArgs ...bool) models.Outcome {
+	cfg := createPlanConfig(tool, goal, mode, budget, maxIterationDuration, maxStepPasses, maxFailures, milestoneArgs...)
 	orchestrator := services.NewPlanOrchestrator(
 		clients.NewExecCommandRunner(),
 		clients.NewOsFileStore(),
@@ -733,7 +734,7 @@ func runHeadlessExec(ctx context.Context, tool models.Tool, statusHost string, e
 	if !ok {
 		return continueHeadlessExec(ctx, status, execute, cleanup, false, nil)
 	}
-	cfg := createPlanConfig(tool, "", models.PlanModeStandard, 0, 0, 0)
+	cfg := createPlanConfig(tool, "", models.PlanModeStandard, 0, 0, 0, 0)
 	docs := services.NewPlanDocumentPublisher(clients.NewOsFileStore(), cfg)
 	return continueHeadlessExec(ctx, status, execute, cleanup, true, docs)
 }
@@ -747,8 +748,8 @@ func continueHeadlessExec(ctx context.Context, status *services.PlanStatusServic
 	return execute(ctx, status)
 }
 
-func runInteractiveExec(ctx context.Context, tool models.Tool, budget time.Duration, maxFailures int, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink) models.Outcome {
-	cfg := createPlanConfig(tool, "", models.PlanModeStandard, budget, 0, maxFailures)
+func runInteractiveExec(ctx context.Context, tool models.Tool, budget, maxIterationDuration time.Duration, maxFailures int, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink) models.Outcome {
+	cfg := createPlanConfig(tool, "", models.PlanModeStandard, budget, maxIterationDuration, 0, maxFailures)
 	status := newPlanStatusService(clock, clients.NewGitContextReader().Read(ctx), tool.Identity())
 	server, cleanup, ok := startStatusSession(status, clock, statusHost)
 	if !ok {
@@ -882,11 +883,12 @@ func runCriteria(ctx context.Context, tool models.Tool, budget time.Duration, cl
 }
 
 // reviewPlanConfig builds the complete plan-review protocol configuration.
-func reviewPlanConfig(tool models.Tool, budget time.Duration, maxStepPasses, maxFailures int) models.PlanConfig {
+func reviewPlanConfig(tool models.Tool, budget, maxIterationDuration time.Duration, maxStepPasses, maxFailures int) models.PlanConfig {
 	prompts := services.ReviewPrompts()
 	return models.PlanConfig{
 		Operation:              models.PlanOperationReview,
 		Budget:                 budget,
+		MaxIterationDuration:   maxIterationDuration,
 		AssessInvocation:       tool.Invocation(prompts.Assess),
 		RefineInvocation:       tool.Invocation(prompts.Refine),
 		TestsInvocation:        tool.Invocation(prompts.Tests),
@@ -908,8 +910,8 @@ func reviewPlanConfig(tool models.Tool, budget time.Duration, maxStepPasses, max
 
 // runReviewPlan critiques an existing plan, interviews the user about
 // consequential choices, and applies revisions without entering execute mode.
-func runReviewPlan(ctx context.Context, tool models.Tool, budget time.Duration, maxStepPasses, maxFailures int, clock services.Clock, logs services.LogSink) models.Outcome {
-	cfg := reviewPlanConfig(tool, budget, maxStepPasses, maxFailures)
+func runReviewPlan(ctx context.Context, tool models.Tool, budget, maxIterationDuration time.Duration, maxStepPasses, maxFailures int, clock services.Clock, logs services.LogSink) models.Outcome {
+	cfg := reviewPlanConfig(tool, budget, maxIterationDuration, maxStepPasses, maxFailures)
 	orchestrator := services.NewPlanOrchestrator(
 		clients.NewExecCommandRunner(),
 		clients.NewOsFileStore(),
