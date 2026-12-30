@@ -945,17 +945,27 @@ func (o *PlanOrchestrator) ensureAlignment(ctx context.Context) (models.Outcome,
 	if outcome, stop := o.runInvocation(ctx, o.cfg.AlignInvocation, "assessing test alignment"); stop {
 		return outcome, stop
 	}
-	missing, err = o.testsMissingAlignment()
+	if outcome, stop := o.requireAlignmentVerdicts(); stop {
+		return outcome, stop
+	}
+	return o.realignMisaligned(ctx)
+}
+
+// requireAlignmentVerdicts rechecks that every test still carries a required
+// alignment verdict after a rewrite, stalling when a rewrite dropped one.
+// It reports whether the loop should stop.
+func (o *PlanOrchestrator) requireAlignmentVerdicts() (models.Outcome, bool) {
+	missing, err := o.testsMissingAlignment()
 	if err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.TestsFile, err)
 		return models.OutcomePlanStalled, true
 	}
-	if len(missing) > 0 {
-		fmt.Fprintf(o.terminal,
-			"determined: %d test(s) in %s still lack an alignment verdict\n", len(missing), o.cfg.TestsFile)
-		return models.OutcomePlanStalled, true
+	if len(missing) == 0 {
+		return models.OutcomePlanReady, false
 	}
-	return o.realignMisaligned(ctx)
+	fmt.Fprintf(o.terminal,
+		"determined: %d test(s) in %s still lack an alignment verdict\n", len(missing), o.cfg.TestsFile)
+	return models.OutcomePlanStalled, true
 }
 
 // realignMisaligned rewrites the tests judged misaligned against the plan's
@@ -979,13 +989,18 @@ func (o *PlanOrchestrator) realignMisaligned(ctx context.Context) (models.Outcom
 
 // gateMisaligned blocks on an explicit user choice for every test still judged
 // misaligned after the automatic rewrite, so the plan is never ready with a
-// standing misaligned verdict the user did not accept. rewrite re-runs the
-// realign invocation; drop removes the misaligned sections via a constrained
-// variant of the same invocation; both re-parse the verdicts and re-ask while
-// misaligned verdicts remain. A failed prompt read stalls the plan, matching
-// the missing-verdict behaviour in ensureAlignment.
+// standing misaligned verdict the user did not accept. Each entry rechecks
+// that every retained test still carries a required alignment verdict, so a
+// rewrite or drop that loses one stalls rather than passing the gate. rewrite
+// re-runs the realign invocation; drop removes the misaligned sections via a
+// constrained variant of the same invocation; both re-parse the verdicts and
+// re-ask while misaligned verdicts remain. A failed prompt read stalls the
+// plan, matching the missing-verdict behaviour in ensureAlignment.
 func (o *PlanOrchestrator) gateMisaligned(ctx context.Context) (models.Outcome, bool) {
 	for {
+		if outcome, stop := o.requireAlignmentVerdicts(); stop {
+			return outcome, stop
+		}
 		misaligned, err := o.misalignedTests()
 		if err != nil {
 			fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.TestsFile, err)

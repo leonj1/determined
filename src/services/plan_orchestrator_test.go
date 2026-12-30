@@ -1361,6 +1361,115 @@ func TestMisalignedGateWithoutAnswerStallsInsteadOfAccepting(t *testing.T) {
 	}
 }
 
+// A realign invocation that rewrites a misaligned test but drops its required
+// verdict must not pass the post-rewrite gate: the plan stalls before any
+// assessment can accept the verdict-free document.
+func TestAutomaticRealignWithoutVerdictStallsInsteadOfCompleting(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", "existing")
+	fs.Write("STEPS.md", "existing")
+	fs.Write("TESTS.md", "### Test 1: journey\n**Type:** Journey\n"+
+		"```mermaid\nsequenceDiagram\nUser->>App: open\n```\n"+
+		"**Alignment:** misaligned\n**Alignment note:** proves logging, not the goal.\n")
+	verdictless := "### Test 1: journey\n**Type:** Journey\n" +
+		"```mermaid\nsequenceDiagram\nUser->>App: open\n```\n"
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		if call == 1 { // the automatic realignment removes only the verdict line
+			fs.Write("TESTS.md", verdictless)
+			return nil
+		}
+		fs.Write("REFINEMENTS.md", "NONE") // an assessment that would accept the plan
+		return nil
+	}}
+	prompter := &fakePrompter{}
+	var terminal strings.Builder
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, planConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanStalled || outcome.ExitCode() != 1 {
+		t.Fatalf("expected a stall (exit 1) when realign drops a verdict, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 1 || runner.prompt(1) != "realign" {
+		t.Fatalf("expected only the automatic realign invocation, got %d run(s), invocations %v", runner.calls, runner.invocations)
+	}
+	if len(prompter.asked) != 0 {
+		t.Fatalf("expected no user prompts, got %v", prompter.asked)
+	}
+	if !strings.Contains(terminal.String(), "still lack an alignment verdict") {
+		t.Fatalf("expected a missing-verdict notice, got:\n%s", terminal.String())
+	}
+}
+
+// A user-chosen rewrite that retains a test but strips its verdict must not
+// let the gate return ready: the required-verdict recheck stalls the plan.
+func TestMisalignedGateRewriteLosingRetainedVerdictStallsInsteadOfCompleting(t *testing.T) {
+	fs := newFakeFileStore()
+	retainedVerdictless := "### Test 1: journey\n**Type:** Journey\n" +
+		"```mermaid\nsequenceDiagram\nUser->>App: open\n```\n" +
+		"**Alignment:** aligned\n\n" +
+		"### Test 2: journey\n**Type:** Journey\n" +
+		"```mermaid\nsequenceDiagram\nUser->>App: open\n```\n"
+	runner := misalignedGateFixture(fs, func(call int) {
+		if call == 3 {
+			fs.Write("TESTS.md", retainedVerdictless)
+			return
+		}
+		fs.Write("REFINEMENTS.md", "NONE") // an assessment that would accept the plan
+	})
+	prompter := &fakePrompter{answers: []string{"rewrite"}}
+	var terminal strings.Builder
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, planConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanStalled || outcome.ExitCode() != 1 {
+		t.Fatalf("expected a stall (exit 1) when the rewrite drops a retained verdict, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 3 || runner.prompt(3) != "realign" {
+		t.Fatalf("expected tests, automatic realign, then the chosen rewrite, got %d run(s), invocations %v", runner.calls, runner.invocations)
+	}
+	if len(prompter.asked) != 1 {
+		t.Fatalf("expected the gate to ask once before the rewrite, got %v", prompter.asked)
+	}
+	if !strings.Contains(terminal.String(), "still lack an alignment verdict") {
+		t.Fatalf("expected a missing-verdict notice, got:\n%s", terminal.String())
+	}
+}
+
+// Dropping the misaligned section must also recheck the retained tests: a drop
+// that leaves one without a verdict stalls instead of passing the gate.
+func TestMisalignedGateDropLosingRetainedVerdictStallsInsteadOfCompleting(t *testing.T) {
+	fs := newFakeFileStore()
+	retainedVerdictless := "### Test 2: journey\n**Type:** Journey\n" +
+		"```mermaid\nsequenceDiagram\nUser->>App: open\n```\n"
+	runner := misalignedGateFixture(fs, func(call int) {
+		if call == 3 {
+			fs.Write("TESTS.md", retainedVerdictless)
+			return
+		}
+		fs.Write("REFINEMENTS.md", "NONE") // an assessment that would accept the plan
+	})
+	prompter := &fakePrompter{answers: []string{"drop"}}
+	var terminal strings.Builder
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, planConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanStalled || outcome.ExitCode() != 1 {
+		t.Fatalf("expected a stall (exit 1) when the drop removes a retained verdict, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 3 || !strings.Contains(runner.prompt(3), "delete that entire section") {
+		t.Fatalf("expected tests, automatic realign, then the constrained drop, got %d run(s), invocations %v", runner.calls, runner.invocations)
+	}
+	if len(prompter.asked) != 1 {
+		t.Fatalf("expected the gate to ask once before the drop, got %v", prompter.asked)
+	}
+	if !strings.Contains(terminal.String(), "still lack an alignment verdict") {
+		t.Fatalf("expected a missing-verdict notice, got:\n%s", terminal.String())
+	}
+}
+
 func TestPlanSkipsRealignWhenNoTestIsMisaligned(t *testing.T) {
 	fs := newFakeFileStore()
 	fs.Write("PLAN.md", "existing")
