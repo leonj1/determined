@@ -747,6 +747,52 @@ func TestUserCanReviewExistingPlanThroughAnInterview(t *testing.T) {
 	}
 }
 
+func TestReviewRelaysQuestionWrittenWithCleanAssessment(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", "existing plan")
+	fs.Write("STEPS.md", "existing steps")
+	fs.Write("TESTS.md", validTestsDoc)
+	prompter := &fakePrompter{answers: []string{"EUR"}}
+	var answersAtReassessment string
+	var questionsPresentAtReassessment bool
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("REFINEMENTS.md", "NONE")
+			fs.Write("REVIEW_QUESTIONS.md", "1. Which currency does `local currency` mean?\n")
+		case 2:
+			answersAtReassessment = fs.data["REVIEW_ANSWERS.md"]
+			questionsPresentAtReassessment = fs.Exists("REVIEW_QUESTIONS.md")
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, reviewConfig())
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReviewed || outcome.ExitCode() != 0 {
+		t.Fatalf("expected a reviewed plan (exit 0), got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if len(prompter.asked) != 1 || !strings.Contains(prompter.asked[0], "local currency") {
+		t.Fatalf("expected the assessor's question relayed to the user, got %q", prompter.asked)
+	}
+	if questionsPresentAtReassessment {
+		t.Fatal("expected REVIEW_QUESTIONS.md cleared before the reassessment")
+	}
+	for _, want := range []string{"local currency", "EUR"} {
+		if !strings.Contains(answersAtReassessment, want) {
+			t.Fatalf("expected REVIEW_ANSWERS.md to hold %q before reassessment, got:\n%s", want, answersAtReassessment)
+		}
+	}
+	if runner.calls != 2 || runner.prompt(1) != "assess" || runner.prompt(2) != "assess" {
+		t.Fatalf("expected assess, answer, assess; got %d call(s), invocations %v", runner.calls, runner.invocations)
+	}
+	if fs.Exists("REVIEW_QUESTIONS.md") || fs.Exists("REFINEMENTS.md") {
+		t.Fatal("expected transient review files to be cleared after review passes")
+	}
+}
+
 func TestReviewRequiresAnExistingPlanAndSteps(t *testing.T) {
 	fs := newFakeFileStore()
 	fs.Write("PLAN.md", "plan without steps")
