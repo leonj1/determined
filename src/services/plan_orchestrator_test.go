@@ -1671,6 +1671,56 @@ func TestPlanAssumptionsConfirmationProceedsToRefinement(t *testing.T) {
 	}
 }
 
+func TestPlanAssumptionsPromptKeepsFencedExampleUntilNextRealHeading(t *testing.T) {
+	fs := newFakeFileStore()
+	plan := "# Plan\n\n## Assumptions\n\n" +
+		"- Monthly invoices use the account email\n\n" +
+		"```text\n" +
+		"# Invoice for February\n\n" +
+		"Amount: $0.00\n" +
+		"```\n\n" +
+		"- Round line items to cents before summing.\n\n" +
+		"## Steps\n\n" +
+		"- Render the invoice\n"
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 1
+	prompter := &fakePrompter{answers: []string{""}}
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("PLAN.md", plan)
+			fs.Write("STEPS.md", "the steps")
+			fs.Write("TESTS.md", validTestsDoc)
+		case 2:
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReady {
+		t.Fatalf("expected a ready plan after confirming assumptions, got %v", outcome)
+	}
+	if len(prompter.asked) != 1 {
+		t.Fatalf("expected exactly one assumptions question, got %d: %q", len(prompter.asked), prompter.asked)
+	}
+	question := prompter.asked[0]
+	for _, want := range []string{
+		"# Invoice for February",
+		"Amount: $0.00",
+		"Round line items to cents before summing.",
+	} {
+		if !strings.Contains(question, want) {
+			t.Fatalf("expected the assumptions prompt to include %q, got %q", want, question)
+		}
+	}
+	if strings.Contains(question, "## Steps") || strings.Contains(question, "Render the invoice") {
+		t.Fatalf("expected the assumptions prompt to stop at the next real heading, got %q", question)
+	}
+}
+
 func TestPlanAssumptionsCorrectionAnnotatesAndRepublishes(t *testing.T) {
 	fs := newFakeFileStore()
 	prompter := &fakePrompter{answers: []string{"use Postgres, not SQLite"}}

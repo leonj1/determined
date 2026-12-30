@@ -87,6 +87,63 @@ func TestAssumptionsReturnsSectionBody(t *testing.T) {
 	}
 }
 
+func TestAssumptionsKeepsFencedHeadingsAndFollowingAssumptions(t *testing.T) {
+	files := newFakeFileStore()
+	files.data["PLAN.md"] = "# Plan\n\n## Assumptions\n\n" +
+		"- Invoices cover a full month\n\n" +
+		"```text\n" +
+		"# Invoice for February\n\n" +
+		"## Assumptions\n" +
+		"Total: $0.00\n" +
+		"```\n\n" +
+		"- Round line items to cents before summing.\n\n" +
+		"## Steps\n\n" +
+		"- do the thing\n"
+
+	got := services.NewPlanDocumentPublisher(files, documentConfig()).Assumptions()
+
+	want := "- Invoices cover a full month\n\n" +
+		"```text\n" +
+		"# Invoice for February\n\n" +
+		"## Assumptions\n" +
+		"Total: $0.00\n" +
+		"```\n\n" +
+		"- Round line items to cents before summing."
+	if got != want {
+		t.Fatalf("Assumptions() = %q, want %q", got, want)
+	}
+}
+
+func TestAssumptionsIgnoresHeadingInsideFenceBeforeRealSection(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		open  string
+		close string
+	}{
+		{name: "backticks", open: "```markdown", close: "```"},
+		{name: "tildes", open: "~~~markdown", close: "~~~"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := newFakeFileStore()
+			files.data["PLAN.md"] = "# Plan\n\n" +
+				tc.open + "\n" +
+				"## Assumptions\n" +
+				"- invented example\n" +
+				tc.close + "\n\n" +
+				"## Assumptions\n\n" +
+				"- real assumption\n\n" +
+				"## Steps\n\n" +
+				"- do the thing\n"
+
+			got := services.NewPlanDocumentPublisher(files, documentConfig()).Assumptions()
+
+			if got != "- real assumption" {
+				t.Fatalf("Assumptions() = %q, want %q", got, "- real assumption")
+			}
+		})
+	}
+}
+
 func TestAssumptionsAtEndOfPlanReturnsBody(t *testing.T) {
 	files := newFakeFileStore()
 	files.data["PLAN.md"] = "# Plan\n\n## Assumptions\n\n- Single tenant only\n"
