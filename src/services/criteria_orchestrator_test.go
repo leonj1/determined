@@ -27,11 +27,21 @@ func newCriteriaOrchestrator(runner *fakeRunner, fs *fakeFileStore, prompter *fa
 		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, criteriaConfig(0))
 }
 
+// criteriaGherkinDraft returns a complete Gherkin feature so the criteria
+// session accepts it as a required BDD test.
+func criteriaGherkinDraft(feature string) string {
+	return "Feature: " + feature + "\n" +
+		"  Scenario: the described journey works\n" +
+		"    Given the user starts from a known state\n" +
+		"    When the user completes the journey\n" +
+		"    Then the expected outcome is visible\n"
+}
+
 // draftingRunner writes a distinct Gherkin draft on every call, standing in
 // for the tool converting each journey description into a BDD test.
 func draftingRunner(fs *fakeFileStore) *fakeRunner {
 	return &fakeRunner{script: func(call int, _ io.Writer) error {
-		fs.Write("CRITERIA_DRAFT.md", fmt.Sprintf("Feature: journey %d\n", call))
+		fs.Write("CRITERIA_DRAFT.md", criteriaGherkinDraft(fmt.Sprintf("journey %d", call)))
 		return nil
 	}}
 }
@@ -66,7 +76,7 @@ func TestUserCanModifyAProposalBeforeAccepting(t *testing.T) {
 		if call == 2 {
 			revisionSeen = fs.data["CRITERIA_REQUEST.md"]
 		}
-		fs.Write("CRITERIA_DRAFT.md", fmt.Sprintf("Feature: login v%d\n", call))
+		fs.Write("CRITERIA_DRAFT.md", criteriaGherkinDraft(fmt.Sprintf("login v%d", call)))
 		return nil
 	}}
 	o := newCriteriaOrchestrator(runner, fs, prompter)
@@ -191,7 +201,7 @@ func TestAcceptedTestStartsOnItsOwnLineWhenCriteriaLacksFinalNewline(t *testing.
 	if outcome != models.OutcomeCriteriaReady {
 		t.Fatalf("expected ready criteria, got %v", outcome)
 	}
-	expected := earlier + "\n\n## Test 2\n\n```gherkin\nFeature: journey 1\n```\n\n"
+	expected := earlier + "\n\n## Test 2\n\n```gherkin\n" + criteriaGherkinDraft("journey 1") + "```\n\n"
 	if fs.data["CRITERIA.md"] != expected {
 		t.Fatalf("expected CRITERIA.md:\n%q\ngot:\n%q", expected, fs.data["CRITERIA.md"])
 	}
@@ -206,7 +216,7 @@ func TestAcceptedTestIsSeparatedByABlankLineWhenCriteriaEndsWithOneNewline(t *te
 
 	o.Run(context.Background())
 
-	expected := earlier + "\n## Test 2\n\n```gherkin\nFeature: journey 1\n```\n\n"
+	expected := earlier + "\n## Test 2\n\n```gherkin\n" + criteriaGherkinDraft("journey 1") + "```\n\n"
 	if fs.data["CRITERIA.md"] != expected {
 		t.Fatalf("expected CRITERIA.md:\n%q\ngot:\n%q", expected, fs.data["CRITERIA.md"])
 	}
@@ -222,6 +232,90 @@ func TestSessionStallsWhenTheToolWritesNoDraft(t *testing.T) {
 
 	if outcome != models.OutcomeCriteriaStalled || outcome.ExitCode() != 1 {
 		t.Fatalf("expected a stalled session (exit 1), got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+}
+
+func TestProseOnlyDraftIsRejectedWithoutChangingCriteria(t *testing.T) {
+	earlier := "# Acceptance Criteria\n\n## Test 1\n\n```gherkin\nFeature: earlier\n```\n\n"
+	fs := newFakeFileStore()
+	fs.Write("CRITERIA.md", earlier)
+	prompter := &fakePrompter{answers: []string{"login journey", "e"}}
+	runner := &fakeRunner{script: func(int, io.Writer) error {
+		fs.Write("CRITERIA_DRAFT.md", "This response contains no scenario.")
+		return nil
+	}}
+	var terminal strings.Builder
+	o := services.NewCriteriaOrchestrator(
+		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, criteriaConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaStalled || outcome.ExitCode() == 0 {
+		t.Fatalf("expected an invalid draft to stall with a non-zero exit, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if fs.data["CRITERIA.md"] != earlier {
+		t.Fatalf("expected existing CRITERIA.md to remain intact, got:\n%s", fs.data["CRITERIA.md"])
+	}
+	for _, want := range []string{"invalid Gherkin draft", "Feature"} {
+		if !strings.Contains(terminal.String(), want) {
+			t.Fatalf("expected terminal error to contain %q, got:\n%s", want, terminal.String())
+		}
+	}
+	if strings.Contains(terminal.String(), "Proposed BDD test") {
+		t.Fatalf("expected invalid draft not to be presented as a test, got:\n%s", terminal.String())
+	}
+	if len(prompter.prompts) != 1 {
+		t.Fatalf("expected only the journey prompt before rejecting the draft, got %d prompts", len(prompter.prompts))
+	}
+}
+
+func TestDraftMissingRequiredGherkinStepIsRejected(t *testing.T) {
+	fs := newFakeFileStore()
+	prompter := &fakePrompter{answers: []string{"login journey"}}
+	runner := &fakeRunner{script: func(int, io.Writer) error {
+		fs.Write("CRITERIA_DRAFT.md", "Feature: login\n  Scenario: works\n    Given a user\n    When they log in\n")
+		return nil
+	}}
+	var terminal strings.Builder
+	o := services.NewCriteriaOrchestrator(
+		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, criteriaConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaStalled || outcome.ExitCode() == 0 {
+		t.Fatalf("expected a draft without Then to stall with a non-zero exit, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if fs.Exists("CRITERIA.md") {
+		t.Fatalf("expected no CRITERIA.md from an invalid draft, got:\n%s", fs.data["CRITERIA.md"])
+	}
+	if !strings.Contains(terminal.String(), "Then") {
+		t.Fatalf("expected the error to name the missing Then step, got:\n%s", terminal.String())
+	}
+}
+
+func TestValidFeatureWithGivenWhenThenIsAccepted(t *testing.T) {
+	fs := newFakeFileStore()
+	draft := criteriaGherkinDraft("password reset")
+	prompter := &fakePrompter{answers: []string{"password reset journey", "e"}}
+	runner := &fakeRunner{script: func(int, io.Writer) error {
+		fs.Write("CRITERIA_DRAFT.md", draft)
+		return nil
+	}}
+	var terminal strings.Builder
+	o := services.NewCriteriaOrchestrator(
+		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, criteriaConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaReady || outcome.ExitCode() != 0 {
+		t.Fatalf("expected a valid Gherkin draft to be accepted, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	criteria := fs.data["CRITERIA.md"]
+	if !strings.Contains(criteria, "## Test 1") || !strings.Contains(criteria, strings.TrimSpace(draft)) {
+		t.Fatalf("expected the valid draft saved as Test 1, got:\n%s", criteria)
+	}
+	if !strings.Contains(terminal.String(), "Proposed BDD test") {
+		t.Fatalf("expected the valid draft presented for review, got:\n%s", terminal.String())
 	}
 }
 
@@ -249,7 +343,7 @@ func TestSessionEndsWhenBudgetExpires(t *testing.T) {
 	clock := &fakeClock{now: time.Now()}
 	prompter := &fakePrompter{answers: []string{"a journey", "a", "another journey"}}
 	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
-		fs.Write("CRITERIA_DRAFT.md", "Feature: something\n")
+		fs.Write("CRITERIA_DRAFT.md", criteriaGherkinDraft("something"))
 		clock.advance(time.Hour)
 		return nil
 	}}
