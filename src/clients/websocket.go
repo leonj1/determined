@@ -185,6 +185,11 @@ func clientUpgrade(ctx context.Context, conn net.Conn, reader *bufio.Reader, tar
 		conn.SetDeadline(deadline)          //nolint:errcheck
 		defer conn.SetDeadline(time.Time{}) //nolint:errcheck
 	}
+	// Closing the socket is what unblocks ReadResponse when a cancel-only
+	// context is cancelled; a socket deadline alone does not cover cancellation.
+	stop := context.AfterFunc(ctx, func() {
+		conn.Close() //nolint:errcheck
+	})
 	request := &http.Request{
 		Method: http.MethodGet, URL: target, Host: target.Host,
 		Header: http.Header{
@@ -193,13 +198,30 @@ func clientUpgrade(ctx context.Context, conn net.Conn, reader *bufio.Reader, tar
 		},
 	}
 	if err := request.Write(conn); err != nil {
-		return fmt.Errorf("send websocket upgrade: %w", err)
+		stop()
+		return upgradeContextError(ctx, fmt.Errorf("send websocket upgrade: %w", err))
 	}
 	response, err := http.ReadResponse(reader, request)
 	if err != nil {
-		return fmt.Errorf("read websocket upgrade: %w", err)
+		stop()
+		return upgradeContextError(ctx, fmt.Errorf("read websocket upgrade: %w", err))
+	}
+	if !stop() {
+		return upgradeContextError(ctx, fmt.Errorf("websocket upgrade interrupted"))
 	}
 	return validateUpgradeResponse(response, key)
+}
+
+// upgradeContextError prefers the caller's cancellation cause over the socket
+// error produced by closing or deadline-bounding the connection.
+func upgradeContextError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("websocket upgrade: %w", ctxErr)
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return fmt.Errorf("websocket upgrade: %w", context.DeadlineExceeded)
+	}
+	return err
 }
 
 func validateUpgradeResponse(response *http.Response, key string) error {
