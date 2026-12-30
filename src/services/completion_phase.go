@@ -64,6 +64,7 @@ func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) 
 	verdict, ok := ParseGateVerdict(result.output, "SATISFIED", "GAP")
 	if !ok && o.files.Exists(o.cfg.StopFile) {
 		_ = o.files.Remove(o.cfg.StopFile)
+		o.failures = 0
 		o.auditPassed = true
 		return models.OutcomeStopped, false
 	}
@@ -71,6 +72,7 @@ func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) 
 		outcome, stop := o.recordFailure(ctx, errors.New("whole-plan audit returned no parseable verdict"))
 		return outcome, stop
 	}
+	o.failures = 0
 	if verdict.Token == "SATISFIED" {
 		o.auditPassed = true
 		return models.OutcomeStopped, false
@@ -105,6 +107,7 @@ func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outco
 		if result.stop || !result.succeeded {
 			return result.outcome, result.stop
 		}
+		o.failures = 0
 		o.specialistsRun[name] = true
 		for _, finding := range ParseReviewFindings(result.output, name) {
 			if finding.Severity == "advisory" || o.acceptedTradeOff(finding.Title) {
@@ -146,6 +149,7 @@ func (o *Orchestrator) verifyRemediation(ctx context.Context, i int, step Step) 
 		outcome, stop := o.recordFailure(ctx, errors.New("remediation re-check returned no parseable verdict"))
 		return invocationResult{outcome: outcome, stop: stop}, true
 	}
+	o.failures = 0
 	if verdict.Token == "RESOLVED" {
 		delete(o.pendingFindings, strings.TrimSpace(step.Text))
 		return result, true
@@ -182,7 +186,7 @@ func (o *Orchestrator) invokeReadOnly(ctx context.Context, prompt string, progre
 	guard := o.guard
 	paths := append(append([]string{}, o.cfg.ProtectedFiles...), o.cfg.StepsFile)
 	o.guard = NewTamperGuard(o.files, paths)
-	result := o.invoke(ctx, prompt, progress)
+	result := o.invokeWithSuccessReset(ctx, prompt, progress, false)
 	o.guard = guard
 	return result
 }
