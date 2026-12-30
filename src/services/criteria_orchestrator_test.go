@@ -143,6 +143,32 @@ func TestCancelWithoutPriorCriteriaRemovesTheFile(t *testing.T) {
 	}
 }
 
+func TestImmediateExitPreservesPreExistingWorkingFiles(t *testing.T) {
+	fs := newFakeFileStore()
+	request := "# Journey\n\nexisting request content\n"
+	draft := "Feature: existing draft content\n"
+	fs.Write("CRITERIA_REQUEST.md", request)
+	fs.Write("CRITERIA_DRAFT.md", draft)
+	prompter := &fakePrompter{answers: []string{""}}
+	runner := &fakeRunner{}
+	o := newCriteriaOrchestrator(runner, fs, prompter)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaCancelled {
+		t.Fatalf("expected an empty session to end as cancelled, got %v", outcome)
+	}
+	if runner.calls != 0 {
+		t.Fatalf("expected no tool runs without a journey description, got %d", runner.calls)
+	}
+	if got := fs.data["CRITERIA_REQUEST.md"]; got != request {
+		t.Fatalf("expected pre-existing CRITERIA_REQUEST.md preserved:\n%q\ngot:\n%q", request, got)
+	}
+	if got := fs.data["CRITERIA_DRAFT.md"]; got != draft {
+		t.Fatalf("expected pre-existing CRITERIA_DRAFT.md preserved:\n%q\ngot:\n%q", draft, got)
+	}
+}
+
 func TestFinishingWithoutAcceptedTestsWritesNothing(t *testing.T) {
 	fs := newFakeFileStore()
 	prompter := &fakePrompter{answers: []string{""}}
