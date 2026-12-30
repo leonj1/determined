@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,35 @@ func (f *fakeStdin) Read(buf []byte) (int, error) {
 	f.started <- struct{}{}
 	buf[0] = <-f.reads
 	return 1, nil
+}
+
+// syncedBuffer captures subprocess output while the test polls it.
+type syncedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func waitForOutput(t *testing.T, output *syncedBuffer, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !strings.Contains(output.String(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("output never contained %q; got:\n%s", want, output.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestUserCanRunUpdateCommand(t *testing.T) {
@@ -170,6 +200,52 @@ func TestChatWithoutLiveSessionExitsOne(t *testing.T) {
 	code, output := runCLI(t, "-chat", "-m", "status")
 	if code != 1 || !strings.Contains(output, "no running interactive session found") {
 		t.Fatalf("code=%d output=%q, want no-session failure", code, output)
+	}
+}
+
+func TestCriteriaPromptReturnsAfterInterruptWithStdinOpen(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	command := exec.Command(os.Args[0], "-test.run=^TestCLIProcess$")
+	command.Dir = t.TempDir()
+	command.Env = append(os.Environ(), cliArgsEnvironment+"="+strings.Join([]string{"-criteria"}, "\t"))
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	defer stdin.Close()
+	stdout := &syncedBuffer{}
+	stderr := &syncedBuffer{}
+	command.Stdout = stdout
+	command.Stderr = stderr
+	if err := command.Start(); err != nil {
+		t.Fatalf("start determined: %v", err)
+	}
+	defer func() {
+		if command.ProcessState == nil {
+			command.Process.Kill() //nolint:errcheck // best-effort cleanup after a failed assertion
+			command.Wait()         //nolint:errcheck // best-effort cleanup after a failed assertion
+		}
+	}()
+	waitForOutput(t, stdout, "Describe a user journey", 5*time.Second)
+
+	if err := command.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("send interrupt: %v", err)
+	}
+	wait := make(chan error, 1)
+	go func() { wait <- command.Wait() }()
+	select {
+	case err := <-wait:
+		exitError, ok := err.(*exec.ExitError)
+		if !ok || exitError.ExitCode() != 1 {
+			t.Fatalf("exit = %v, want exit 1; stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
+	case <-time.After(2 * time.Second):
+		command.Process.Kill() //nolint:errcheck // unblock Wait after the missing exit
+		<-wait
+		t.Fatalf("determined stayed blocked after SIGINT; stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "interrupted (signal received)") {
+		t.Fatalf("stderr = %q, want interrupted outcome", stderr.String())
 	}
 }
 
