@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -251,7 +253,7 @@ func (o *CriteriaOrchestrator) acceptDraft(draft string) (models.Outcome, bool) 
 		entry.WriteString(criteriaHeader)
 	}
 	fmt.Fprintf(&entry, "## Test %d\n\n```gherkin\n%s\n```\n\n",
-		strings.Count(existing, "## Test ")+1, strings.TrimSpace(draft))
+		nextTestNumber(existing), strings.TrimSpace(draft))
 	if err := o.files.Append(o.cfg.CriteriaFile, entry.String()); err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not write %s: %v\n", o.cfg.CriteriaFile, err)
 		return models.OutcomeDroidFailed, true
@@ -259,6 +261,35 @@ func (o *CriteriaOrchestrator) acceptDraft(draft string) (models.Outcome, bool) 
 	o.accepted++
 	o.files.Remove(o.cfg.DraftFile)
 	return models.OutcomeCriteriaReady, false
+}
+
+var criteriaTestHeadingPattern = regexp.MustCompile(`^##\s+Test\s+(\d+)\b`)
+
+// nextTestNumber returns one more than the highest numbered `## Test N`
+// heading in the criteria file, ignoring headings that appear inside fenced
+// code examples. With no numbered heading, it returns 1.
+func nextTestNumber(existing string) int {
+	highest := 0
+	inFence := false
+	for _, line := range strings.Split(existing, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		match := criteriaTestHeadingPattern.FindStringSubmatch(trimmed)
+		if match == nil {
+			continue
+		}
+		n, err := strconv.Atoi(match[1])
+		if err == nil && n > highest {
+			highest = n
+		}
+	}
+	return highest + 1
 }
 
 // criteriaSeparator returns the newlines needed so an appended test heading

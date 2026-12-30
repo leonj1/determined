@@ -179,6 +179,47 @@ func TestAcceptedTestsContinueNumberingFromEarlierSessions(t *testing.T) {
 	}
 }
 
+func TestAcceptedTestsNumberAfterHighestExistingTestEvenWithGaps(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("CRITERIA.md", "# Acceptance Criteria\n\n"+
+		"## Test 1\n\n```gherkin\nFeature: earlier\n```\n\n"+
+		"## Test 3\n\n```gherkin\nFeature: also earlier\n```\n\n")
+	prompter := &fakePrompter{answers: []string{"a journey", "e"}}
+	o := newCriteriaOrchestrator(draftingRunner(fs), fs, prompter)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaReady {
+		t.Fatalf("expected ready criteria, got %v", outcome)
+	}
+	criteria := fs.data["CRITERIA.md"]
+	if !strings.Contains(criteria, "## Test 4\n\n```gherkin\nFeature: journey 1\n```") {
+		t.Fatalf("expected the new test recorded as Test 4, got:\n%s", criteria)
+	}
+	if strings.Count(criteria, "## Test 3") != 1 {
+		t.Fatalf("expected no duplicate Test 3 heading, got:\n%s", criteria)
+	}
+}
+
+func TestAcceptedTestsIgnoreTestHeadingsInsideFencedExamples(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("CRITERIA.md", "# Acceptance Criteria\n\n"+
+		"## Test 1\n\n```gherkin\nFeature: earlier\n```\n\n"+
+		"```markdown\n## Test 9\n```\n\n")
+	prompter := &fakePrompter{answers: []string{"a journey", "e"}}
+	o := newCriteriaOrchestrator(draftingRunner(fs), fs, prompter)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaReady {
+		t.Fatalf("expected ready criteria, got %v", outcome)
+	}
+	criteria := fs.data["CRITERIA.md"]
+	if !strings.Contains(criteria, "## Test 2\n\n```gherkin\nFeature: journey 1\n```") {
+		t.Fatalf("expected the fenced heading to be ignored and the new test recorded as Test 2, got:\n%s", criteria)
+	}
+}
+
 func TestAcceptedTestStartsOnItsOwnLineWhenCriteriaLacksFinalNewline(t *testing.T) {
 	earlier := "# Acceptance Criteria\n\n## Test 1\n\n```gherkin\nFeature: earlier\n```"
 	fs := newFakeFileStore()
