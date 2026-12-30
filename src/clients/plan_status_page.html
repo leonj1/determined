@@ -1168,6 +1168,7 @@
   function restorePlanHash() {
     if (!pendingPlanHash.startsWith("#plan--")) return;
     const targetId = pendingPlanHash.slice(1);
+    if (!el(targetId)) return;
     pendingPlanHash = "";
     scrollToPlanSection(targetId);
   }

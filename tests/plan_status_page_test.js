@@ -316,6 +316,29 @@ test("direct plan hashes scroll after plan markdown renders", () => {
   assert.equal(browser.registry.get("plan--user-flow").scrolls.length, 0);
 });
 
+test("a pending plan hash waits for an empty plan snapshot to fill in", () => {
+  const browser = createPageEnvironment({ pathname: "/plan", hash: "#plan--user-flow" });
+  const plan = "## User flow\n\nDetails.";
+  browser.run(`
+    globalThis.baseStatus = { git: {}, tool: {}, phase: "running", goal: "Goal", plan: "",
+      tests: "", taskSteps: [], log: [], steps: [], pendingAnnotations: [],
+      execLog: [], execPhase: "", explainPhase: "", quizPhase: "" };
+    render(baseStatus);
+  `);
+  assert.equal(browser.run(`pendingPlanHash`), "#plan--user-flow");
+  assert.equal(browser.registry.get("plan--user-flow"), undefined);
+
+  browser.run(`render({ ...baseStatus, plan: ${JSON.stringify(plan)} })`);
+  const heading = browser.registry.get("plan--user-flow");
+  assert.ok(heading, "the completed plan must render its heading");
+  assert.equal(heading.scrolls.length, 1);
+  assert(heading.classList.contains("link-flash"));
+  assert.equal(browser.run(`pendingPlanHash`), "");
+
+  browser.run(`render({ ...baseStatus, plan: ${JSON.stringify(plan)} })`);
+  assert.equal(browser.registry.get("plan--user-flow").scrolls.length, 0);
+});
+
 test("a missing source still opens the explanation tab", () => {
   const browser = createPageEnvironment({ pathname: "/quiz", hash: "" });
   browser.run(`followQuizSource("Missing source")`);
