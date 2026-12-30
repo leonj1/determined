@@ -2034,18 +2034,24 @@
 
   async function fetchOneLogBatch() {
     try {
-      const cursor = logTailing ? logCursor : logLatest;
+      // Capture the mode and cursor this request is issued under. A response
+      // that returns after the user switched modes (for example by clicking
+      // Live during a scrollback poll) must be discarded; applying it would
+      // overwrite the cursor the new mode selected and leave the log blank.
+      const tailing = logTailing;
+      const cursor = tailing ? logCursor : logLatest;
       const response = await fetch("/logs?since=" + cursor);
       if (!response.ok) return false;
       const batch = await response.json();
+      if (tailing !== logTailing || cursor !== (logTailing ? logCursor : logLatest)) return false;
       logLatest = batch.latestSeq;
-      if (logTailing) {
+      if (tailing) {
         appendTailBatch(batch);
         logCursor = batch.nextSeq;
       }
       updateLogJump();
       await nextRender();
-      if (logTailing && batch.nextSeq < batch.latestSeq) logFetchPending = true;
+      if (tailing && batch.nextSeq < batch.latestSeq) logFetchPending = true;
       return true;
     } catch (_error) {
       return false;
