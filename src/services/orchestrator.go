@@ -137,13 +137,14 @@ type Orchestrator struct {
 	// source other than a completion review; remediation cycles only reopen
 	// steps or append them during reviews, so they no longer retrigger the
 	// docs pass, while steps added by work invocations or the user do.
-	docsUpdated      bool
-	profile          models.ReviewProfile
-	remediationsLeft int
-	auditPassed      bool
-	specialistsRun   map[string]bool
-	pendingFindings  map[string]ReviewFinding
-	nextFindingID    int
+	docsUpdated        bool
+	docsCheckpointBase map[string]workingFileState
+	profile            models.ReviewProfile
+	remediationsLeft   int
+	auditPassed        bool
+	specialistsRun     map[string]bool
+	pendingFindings    map[string]ReviewFinding
+	nextFindingID      int
 }
 
 // invocationResult distinguishes a successful tool run from a retryable
@@ -1016,9 +1017,16 @@ func (o *Orchestrator) updateDocs(ctx context.Context) invocationResult {
 			"determined: documentation already updated for this work; skipping the docs pass")
 		return invocationResult{outcome: models.OutcomeStopped, succeeded: true}
 	}
+	o.beginDocumentationCheckpoint(ctx)
 	result := o.invoke(ctx, docsPrompt, "updating project documentation")
 	if result.succeeded || result.skipped {
 		o.markDocsUpdated()
+	}
+	switch {
+	case result.succeeded:
+		o.checkpointDocumentation(ctx)
+	case result.skipped || result.stop:
+		o.discardDocumentationCheckpoint()
 	}
 	return result
 }
