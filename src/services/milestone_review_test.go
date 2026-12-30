@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -130,5 +133,81 @@ func TestInvalidMilestonesDoNotDeleteSteps(t *testing.T) {
 	}
 	if files.data["STEPS.md"] != "keep me\n" {
 		t.Fatal("invalid milestone validation deleted STEPS.md")
+	}
+}
+
+// sigintOnIntentCheckRunner writes the elaboration draft on the first
+// invocation, then sends SIGINT to the process while the intent check runs,
+// like a user pressing Ctrl+C during that gate.
+type sigintOnIntentCheckRunner struct {
+	files *reviewFileStore
+	draft string
+	calls int
+}
+
+func (r *sigintOnIntentCheckRunner) Run(ctx context.Context, _ models.Invocation, _ io.Writer) error {
+	r.calls++
+	if r.calls == 1 {
+		return r.files.Write("STEPS.md", r.draft)
+	}
+	if r.calls == 2 {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			return err
+		}
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestSigintDuringMilestoneIntentCheckPreservesRetriesAndDraft(t *testing.T) {
+	const milestones = "## Milestone 1: first\nGoal: ship\nWorking state: works\nRisks retired: none\nDepends on: none\n"
+	const draft = "- [ ] draft step\n"
+	files := &reviewFileStore{
+		data:      map[string]string{"MILESTONES.md": milestones},
+		readError: map[string]error{},
+	}
+	doc, err := ParseMilestones(milestones)
+	if err != nil {
+		t.Fatalf("parse milestones: %v", err)
+	}
+	seeded := NewMilestoneState(doc)
+	status := seeded.Milestones["1"]
+	status.IntentRetries = 1
+	seeded.Milestones["1"] = status
+	if err := SaveMilestoneState(files, ".determined/milestones.json", seeded); err != nil {
+		t.Fatalf("seed milestone state: %v", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT)
+	defer stop()
+	runner := &sigintOnIntentCheckRunner{files: files, draft: draft}
+	cfg := models.Config{
+		Milestones:         true,
+		MilestonesFile:     "MILESTONES.md",
+		MilestoneStateFile: ".determined/milestones.json",
+		DivergenceFile:     "DIVERGENCE.md",
+		StepsFile:          "STEPS.md",
+		MaxIntentRetries:   2,
+		Tool:               models.DroidTool{},
+	}
+	o := NewMilestoneOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, cfg, nil, nil)
+
+	if got := o.Run(ctx); got != models.OutcomeInterrupted {
+		t.Fatalf("outcome = %v, want %v", got, models.OutcomeInterrupted)
+	}
+	if runner.calls != 2 {
+		t.Fatalf("invocations = %d, want 2 (elaboration and interrupted intent check only)", runner.calls)
+	}
+	state, found, err := LoadMilestoneState(files, cfg.MilestoneStateFile)
+	if err != nil || !found {
+		t.Fatalf("load milestone state: found=%v err=%v", found, err)
+	}
+	if retries := state.Milestones["1"].IntentRetries; retries != 1 {
+		t.Fatalf("intentRetries = %d, want 1 preserved", retries)
+	}
+	if got := files.data["STEPS.md"]; got != draft {
+		t.Fatalf("STEPS.md = %q, want preserved draft %q", got, draft)
+	}
+	if fixes, ok := files.data["FIXES.md"]; ok {
+		t.Fatalf("FIXES.md should not record an interrupted intent check: %q", fixes)
 	}
 }
