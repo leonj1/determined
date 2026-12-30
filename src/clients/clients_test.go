@@ -172,6 +172,34 @@ func TestUserCanAnswerPlanningQuestionFromInput(t *testing.T) {
 	}
 }
 
+func TestTerminalChoicePromptShowsChoicesAndRejectsUnlistedAnswer(t *testing.T) {
+	var out bytes.Buffer
+	prompter := clients.NewStdinPrompter(&out, strings.NewReader("Canadian dollars\nEuros\n"))
+	prompt := models.ChoicePrompt("Currency", "Which currency should the plan use?", []models.PromptChoice{
+		{Value: "US dollars", Label: "US dollars", Description: "report amounts in USD"},
+		{Value: "Euros", Label: "Euros", Description: "report amounts in EUR"},
+		{Value: "Use sensible defaults", Label: "Use sensible defaults", Description: "let the planner choose"},
+	})
+
+	answer, err := prompter.Ask(context.Background(), prompt)
+
+	if err != nil || answer != "Euros" {
+		t.Fatalf("expected the offered answer, got %q (err %v)", answer, err)
+	}
+	output := out.String()
+	for _, want := range []string{
+		"Which currency should the plan use?",
+		"US dollars — report amounts in USD",
+		"Euros — report amounts in EUR",
+		"Use sensible defaults — let the planner choose",
+		"Please answer with one of the listed choices.",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("expected terminal output to contain %q, got:\n%s", want, output)
+		}
+	}
+}
+
 func TestPrompterReportsClosedInput(t *testing.T) {
 	prompter := clients.NewStdinPrompter(io.Discard, strings.NewReader(""))
 
