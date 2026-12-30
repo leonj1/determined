@@ -37,7 +37,7 @@ type CriteriaOrchestrator struct {
 
 	iteration int
 	accepted  int
-	snapshot  string // criteria file content at session start, restored on cancel
+	appended  []string // exact entries this session appended, removed on cancel
 	hadFile   bool
 }
 
@@ -94,19 +94,17 @@ func (o *CriteriaOrchestrator) Run(ctx context.Context) models.Outcome {
 	}
 }
 
-// recordSnapshot captures the pre-session criteria file so cancel can restore
-// it: accepted tests are appended durably as the session goes, and cancel
-// must discard only what this session added.
+// recordSnapshot checks the criteria file before the session starts: it must
+// be readable, and remembering whether it existed lets cancel distinguish
+// entries this session created from independent content.
 func (o *CriteriaOrchestrator) recordSnapshot() (models.Outcome, bool) {
 	if !o.files.Exists(o.cfg.CriteriaFile) {
 		return models.OutcomeCriteriaReady, false
 	}
-	content, err := o.files.Read(o.cfg.CriteriaFile)
-	if err != nil {
+	if _, err := o.files.Read(o.cfg.CriteriaFile); err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.CriteriaFile, err)
 		return models.OutcomeDroidFailed, true
 	}
-	o.snapshot = content
 	o.hadFile = true
 	return models.OutcomeCriteriaReady, false
 }
@@ -233,8 +231,8 @@ func (o *CriteriaOrchestrator) readDraft() (string, bool) {
 }
 
 // acceptDraft appends the draft to the criteria file immediately, so accepted
-// tests survive an interrupt; cancel restores the pre-session snapshot. It
-// reports whether the session should stop.
+// tests survive an interrupt; cancel removes only the entries this session
+// appended. It reports whether the session should stop.
 func (o *CriteriaOrchestrator) acceptDraft(draft string) (models.Outcome, bool) {
 	existing := ""
 	if o.files.Exists(o.cfg.CriteriaFile) {
@@ -252,10 +250,12 @@ func (o *CriteriaOrchestrator) acceptDraft(draft string) (models.Outcome, bool) 
 	}
 	fmt.Fprintf(&entry, "## Test %d\n\n```gherkin\n%s\n```\n\n",
 		strings.Count(existing, "## Test ")+1, strings.TrimSpace(draft))
-	if err := o.files.Append(o.cfg.CriteriaFile, entry.String()); err != nil {
+	added := entry.String()
+	if err := o.files.Append(o.cfg.CriteriaFile, added); err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not write %s: %v\n", o.cfg.CriteriaFile, err)
 		return models.OutcomeDroidFailed, true
 	}
+	o.appended = append(o.appended, added)
 	o.accepted++
 	o.files.Remove(o.cfg.DraftFile)
 	return models.OutcomeCriteriaReady, false
@@ -285,19 +285,64 @@ func (o *CriteriaOrchestrator) finish() models.Outcome {
 	return models.OutcomeCriteriaReady
 }
 
-// cancel discards every test accepted this session, restoring the criteria
-// file to its pre-session state.
+// cancel discards every test accepted this session by removing just the
+// entries this session appended, so independent edits made while the session
+// was open survive. If the file no longer ends with those entries, it cannot
+// safely tell them apart from the edits, so it reports the conflict and leaves
+// the current file untouched.
 func (o *CriteriaOrchestrator) cancel() models.Outcome {
-	if o.hadFile {
-		if err := o.files.Write(o.cfg.CriteriaFile, o.snapshot); err != nil {
+	if len(o.appended) == 0 {
+		o.accepted = 0
+		return models.OutcomeCriteriaCancelled
+	}
+	if !o.files.Exists(o.cfg.CriteriaFile) {
+		fmt.Fprintf(o.terminal,
+			"determined: conflict: %s was removed during this session; leaving the current state unchanged\n",
+			o.cfg.CriteriaFile)
+		o.accepted = 0
+		return models.OutcomeCriteriaCancelled
+	}
+	current, err := o.files.Read(o.cfg.CriteriaFile)
+	if err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.CriteriaFile, err)
+		return models.OutcomeDroidFailed
+	}
+	remaining, ok := stripTrailingEntries(current, o.appended)
+	if !ok {
+		fmt.Fprintf(o.terminal,
+			"determined: conflict: %s changed during this session; cannot safely remove only this session's tests, leaving the current file unchanged\n",
+			o.cfg.CriteriaFile)
+		o.accepted = 0
+		return models.OutcomeCriteriaCancelled
+	}
+	if !o.hadFile && remaining == "" {
+		if err := o.files.Remove(o.cfg.CriteriaFile); err != nil {
 			fmt.Fprintf(o.terminal, "determined: could not restore %s: %v\n", o.cfg.CriteriaFile, err)
 			return models.OutcomeDroidFailed
 		}
-	} else {
-		o.files.Remove(o.cfg.CriteriaFile)
+	} else if remaining != current {
+		if err := o.files.Write(o.cfg.CriteriaFile, remaining); err != nil {
+			fmt.Fprintf(o.terminal, "determined: could not restore %s: %v\n", o.cfg.CriteriaFile, err)
+			return models.OutcomeDroidFailed
+		}
 	}
 	o.accepted = 0
 	return models.OutcomeCriteriaCancelled
+}
+
+// stripTrailingEntries removes the session's appended entries from the end of
+// content, in reverse order. It reports false when any entry is no longer an
+// exact trailing run, meaning the file changed in a way that makes removing
+// only the session's entries unsafe.
+func stripTrailingEntries(content string, entries []string) (string, bool) {
+	remaining := content
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i] == "" || !strings.HasSuffix(remaining, entries[i]) {
+			return "", false
+		}
+		remaining = strings.TrimSuffix(remaining, entries[i])
+	}
+	return remaining, true
 }
 
 // removeTransientFiles clears the request and draft working files; only the
