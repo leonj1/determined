@@ -121,12 +121,24 @@ func (o *MilestoneOrchestrator) verify(ctx context.Context, doc *MilestoneDocume
 	if verdict.Token != "PASS" {
 		return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
 	}
+	if err := o.archiveSteps(m.Number); err != nil {
+		return models.OutcomeDroidFailed
+	}
 	*state = MarkVerified(*state, m.Number)
 	if !o.saveState(*state) {
 		return models.OutcomeDroidFailed
 	}
 	o.checkpoint(ctx, m.Number, state.PlanRevision)
 	return models.OutcomeStopped
+}
+
+// archiveSteps copies the verified checklist under the milestone that produced it.
+func (o *MilestoneOrchestrator) archiveSteps(n int) error {
+	steps, err := o.files.Read(o.cfg.StepsFile)
+	if err != nil {
+		return err
+	}
+	return o.files.Write(fmt.Sprintf(".determined/steps/milestone-%d.md", n), steps)
 }
 
 // replanVerification supplies a stable reason when verifier output is malformed.
@@ -197,11 +209,6 @@ func (o *MilestoneOrchestrator) ignoreStateDirectory() error {
 func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *models.MilestoneState) models.Outcome {
 	for {
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "elaborate")
-		if old, e := o.files.Read(o.cfg.StepsFile); e == nil {
-			if err := o.files.Write(fmt.Sprintf(".determined/steps/milestone-%d.md", m.Number), old); err != nil {
-				return models.OutcomeDroidFailed
-			}
-		}
 		if err := o.files.Remove(o.cfg.DivergenceFile); err != nil {
 			return models.OutcomeDroidFailed
 		}
