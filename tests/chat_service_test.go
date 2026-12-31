@@ -125,6 +125,23 @@ func TestUnmatchedChatQuestionFallsBackWithFullSnapshot(t *testing.T) {
 	}
 }
 
+func TestChatIntentMatchingRequiresWholeWords(t *testing.T) {
+	service := services.NewChatService(newFakePlanStatusSource(chatSnapshot()), serverClock{})
+	questions := []string{
+		"show me the blog",
+		"open the catalog",
+		"this is helpful",
+		"tell stephen the status",
+		"draw an airplane",
+	}
+	for _, question := range questions {
+		response := service.Answer(models.ChatRequest{Type: models.ChatRequestMessage, Text: question})
+		if response.Data == nil || response.Data.Intent != models.ChatIntentStatus || response.Data.Snapshot == nil {
+			t.Errorf("%q data = %+v, want status fallback with full snapshot", question, response.Data)
+		}
+	}
+}
+
 func TestUnknownChatRequestReturnsCorrelatedError(t *testing.T) {
 	service := services.NewChatService(newFakePlanStatusSource(chatSnapshot()), serverClock{})
 	response := service.Answer(models.ChatRequest{ID: "9", Type: "dance"})
