@@ -25,7 +25,27 @@ func NewHttpStatusPageProbe(timeout time.Duration) HttpStatusPageProbe {
 
 // Serving reports whether url answers with the determined status page.
 func (p HttpStatusPageProbe) Serving(url string) bool {
-	response, err := p.client.Get(url)
+	return servingStatusPage(p.client, url)
+}
+
+// ServingFingerprint is Serving for an HTTPS session whose self-signed leaf
+// certificate is pinned to the SHA-256 fingerprint recorded at startup.
+func (p HttpStatusPageProbe) ServingFingerprint(url, fingerprint string) bool {
+	client, err := pinnedHTTPClient(fingerprint)
+	if err != nil {
+		return false
+	}
+	if p.client != nil {
+		client.Timeout = p.client.Timeout
+	}
+	return servingStatusPage(client, url)
+}
+
+func servingStatusPage(client *http.Client, url string) bool {
+	if client == nil {
+		return false
+	}
+	response, err := client.Get(url)
 	if err != nil {
 		return false
 	}

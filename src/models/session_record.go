@@ -7,23 +7,31 @@ import "fmt"
 // owns it. It is a claim, not a guarantee — the port may have been recycled and
 // the process may be long gone, so a reader must verify both before trusting it.
 type SessionRecord struct {
-	PID  int `json:"pid"`
-	Port int `json:"port"`
+	PID             int    `json:"pid"`
+	Port            int    `json:"port"`
+	TLS             bool   `json:"tls,omitempty"`
+	CertFingerprint string `json:"certFingerprint,omitempty"`
 }
 
 // SessionLink is a status page URL that has been confirmed live: its process is
 // running, its port is listening, and it answered with a status page.
 type SessionLink struct {
-	URL  string
-	PID  int
-	Port int
+	URL             string
+	PID             int
+	Port            int
+	CertFingerprint string
 }
 
-// URLFor returns the address browsers should open for this record. The server
-// listens on all interfaces, so the host is localhost; remote users substitute
-// the machine's external IP with the same port.
+// URLFor returns the address browsers should open for this record. The host is
+// localhost under the default loopback bind; remote users substitute the
+// machine's external IP with the same port. TLS sessions use HTTPS so the
+// session data never travels in cleartext beyond loopback.
 func (r SessionRecord) URLFor() string {
-	return fmt.Sprintf("http://localhost:%d/", r.Port)
+	scheme := "http"
+	if r.TLS {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://localhost:%d/", scheme, r.Port)
 }
 
 // Valid reports whether the record carries a usable process and port. A record

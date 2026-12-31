@@ -30,6 +30,12 @@ type StatusPageProbe interface {
 	Serving(url string) bool
 }
 
+// FingerprintStatusPageProbe extends StatusPageProbe for HTTPS sessions whose
+// leaf certificate is identified by the fingerprint recorded with the session.
+type FingerprintStatusPageProbe interface {
+	ServingFingerprint(url, fingerprint string) bool
+}
+
 // SessionLocator answers "where is the running status page?" without trusting
 // the session record on its own. A stale record naming a dead process, or a
 // recycled port now owned by some unrelated server, must not be reported as a
@@ -60,10 +66,23 @@ func (l SessionLocator) Locate() (models.SessionLink, error) {
 	if !l.processes.Running(record.PID) {
 		return l.discard()
 	}
-	if !l.pages.Serving(record.URLFor()) {
+	if !l.servesPage(record) {
 		return l.discard()
 	}
-	return models.SessionLink{URL: record.URLFor(), PID: record.PID, Port: record.Port}, nil
+	return models.SessionLink{
+		URL: record.URLFor(), PID: record.PID, Port: record.Port,
+		CertFingerprint: record.CertFingerprint,
+	}, nil
+}
+
+func (l SessionLocator) servesPage(record models.SessionRecord) bool {
+	url := record.URLFor()
+	if record.CertFingerprint != "" {
+		if probe, ok := l.pages.(FingerprintStatusPageProbe); ok {
+			return probe.ServingFingerprint(url, record.CertFingerprint)
+		}
+	}
+	return l.pages.Serving(url)
 }
 
 // Remember records a newly started session so a later -link call can find it.

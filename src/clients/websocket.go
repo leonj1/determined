@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // SHA-1 is mandated by RFC 6455 for the handshake
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -62,6 +63,12 @@ func NewWebSocketDialer() WebSocketDialer { return WebSocketDialer{} }
 // Connect implements the services chat connector boundary.
 func (WebSocketDialer) Connect(ctx context.Context, address models.ChatURL) (models.ChatConnection, error) {
 	return DialWebSocket(ctx, string(address))
+}
+
+// ConnectPinned opens a wss:// chat connection whose leaf certificate must
+// match the session's pinned SHA-256 fingerprint.
+func (WebSocketDialer) ConnectPinned(ctx context.Context, address models.ChatURL, certificateFingerprint string) (models.ChatConnection, error) {
+	return DialWebSocketPinned(ctx, string(address), certificateFingerprint)
 }
 
 // WebSocketAcceptKey computes Sec-WebSocket-Accept as required by RFC 6455.
@@ -138,17 +145,30 @@ func writeUpgradeResponse(stream *bufio.ReadWriter, key string) error {
 	return nil
 }
 
-// DialWebSocket opens and verifies a client-side ws:// connection.
+// DialWebSocket opens and verifies a client-side ws:// or wss:// connection.
 func DialWebSocket(ctx context.Context, address string) (*WebSocketConn, error) {
+	return dialWebSocket(ctx, address, "")
+}
+
+// DialWebSocketPinned opens a wss:// connection whose leaf certificate must
+// match certificateFingerprint, the SHA-256 hex digest pinned at session start.
+func DialWebSocketPinned(ctx context.Context, address, certificateFingerprint string) (*WebSocketConn, error) {
+	return dialWebSocket(ctx, address, certificateFingerprint)
+}
+
+func dialWebSocket(ctx context.Context, address, certificateFingerprint string) (*WebSocketConn, error) {
 	target, err := url.Parse(address)
-	if err != nil || target.Scheme != "ws" || target.Host == "" {
+	if err != nil || (target.Scheme != "ws" && target.Scheme != "wss") || target.Host == "" {
 		return nil, fmt.Errorf("invalid websocket URL %q", address)
+	}
+	if certificateFingerprint != "" && target.Scheme != "wss" {
+		return nil, fmt.Errorf("pinned websocket certificate requires a wss URL")
 	}
 	key, err := randomWebSocketKey()
 	if err != nil {
 		return nil, err
 	}
-	conn, err := dialWebSocketTarget(ctx, target)
+	conn, err := dialWebSocketTarget(ctx, target, certificateFingerprint)
 	if err != nil {
 		return nil, err
 	}
@@ -168,16 +188,37 @@ func randomWebSocketKey() (string, error) {
 	return base64.StdEncoding.EncodeToString(key), nil
 }
 
-func dialWebSocketTarget(ctx context.Context, target *url.URL) (net.Conn, error) {
+func dialWebSocketTarget(ctx context.Context, target *url.URL, certificateFingerprint string) (net.Conn, error) {
 	host := target.Host
 	if target.Port() == "" {
-		host = net.JoinHostPort(target.Hostname(), "80")
+		port := "80"
+		if target.Scheme == "wss" {
+			port = "443"
+		}
+		host = net.JoinHostPort(target.Hostname(), port)
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", host)
 	if err != nil {
 		return nil, fmt.Errorf("connect websocket: %w", err)
 	}
-	return conn, nil
+	if target.Scheme != "wss" {
+		return conn, nil
+	}
+	config := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()}
+	if certificateFingerprint != "" {
+		config, err = pinnedTLSConfig(certificateFingerprint)
+		if err != nil {
+			conn.Close() //nolint:errcheck
+			return nil, err
+		}
+		config.ServerName = target.Hostname()
+	}
+	secure := tls.Client(conn, config)
+	if err := secure.HandshakeContext(ctx); err != nil {
+		conn.Close() //nolint:errcheck
+		return nil, fmt.Errorf("TLS handshake for websocket: %w", err)
+	}
+	return secure, nil
 }
 
 func clientUpgrade(ctx context.Context, conn net.Conn, reader *bufio.Reader, target *url.URL, key string) error {

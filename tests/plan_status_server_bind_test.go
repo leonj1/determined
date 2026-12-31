@@ -48,7 +48,7 @@ func TestImplementReachableAfterExplicitBindOptIn(t *testing.T) {
 	startBindServer(t, server)
 
 	external := nonLoopbackAddress(t)
-	response := postImplementWithToken(t, server, fmt.Sprintf("http://%s/implement", net.JoinHostPort(external, fmt.Sprintf("%d", server.Port()))))
+	response := postImplementWithToken(t, server, fmt.Sprintf("https://%s/implement", net.JoinHostPort(external, fmt.Sprintf("%d", server.Port()))))
 	if response.StatusCode != http.StatusAccepted {
 		t.Fatalf("opted-in POST /implement status = %d, want %d", response.StatusCode, http.StatusAccepted)
 	}
@@ -67,7 +67,7 @@ func postImplementWithToken(t *testing.T, server *clients.PlanStatusServer, url 
 		t.Fatalf("build POST %s: %v", url, err)
 	}
 	req.Header.Set(clients.StatusSessionTokenHeader, server.SessionToken())
-	response, err := http.DefaultClient.Do(req)
+	response, err := server.Client().Do(req)
 	if err != nil {
 		t.Fatalf("POST %s error = %v, want nil", url, err)
 	}

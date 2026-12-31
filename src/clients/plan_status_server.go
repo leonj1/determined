@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -125,6 +126,9 @@ type PlanStatusServer struct {
 	chat        ChatResponder
 	host        string
 	token       string
+	tlsCertFile string
+	tlsKeyFile  string
+	fingerprint string
 	connections map[*WebSocketConn]struct{}
 	mu          sync.Mutex
 }
@@ -178,6 +182,15 @@ func (s *PlanStatusServer) WithBindHost(host string) *PlanStatusServer {
 	return s
 }
 
+// WithTLS makes the status page serve HTTPS using the supplied PEM certificate
+// and private key files. Both are required. When left empty, a non-loopback
+// bind still generates an ephemeral self-signed certificate automatically.
+func (s *PlanStatusServer) WithTLS(certFile, keyFile string) *PlanStatusServer {
+	s.tlsCertFile = certFile
+	s.tlsKeyFile = keyFile
+	return s
+}
+
 // WithChatResponder enables the read-only chat endpoints.
 func (s *PlanStatusServer) WithChatResponder(chat ChatResponder) *PlanStatusServer {
 	s.chat = chat
@@ -192,14 +205,23 @@ func (s *PlanStatusServer) Start() error {
 	if err != nil {
 		return err
 	}
-	s.token = token
+	tlsConfig, fingerprint, err := s.buildTLSConfig()
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(s.host, "0"))
 	if err != nil {
 		return fmt.Errorf("could not bind status server: %w", err)
 	}
+	if tlsConfig != nil {
+		listener = tls.NewListener(listener, tlsConfig)
+		s.fingerprint = fingerprint
+	}
+	s.token = token
 	s.listener = listener
 	s.server = &http.Server{
 		Handler:           s.hostGuard(s.routes()),
+		TLSConfig:         tlsConfig,
 		ReadHeaderTimeout: statusServerReadHeaderTimeout,
 		ReadTimeout:       statusServerReadTimeout,
 		WriteTimeout:      statusServerWriteTimeout,
@@ -207,6 +229,57 @@ func (s *PlanStatusServer) Start() error {
 	}
 	go s.server.Serve(listener) //nolint:errcheck // Serve always returns on Shutdown/Close
 	return nil
+}
+
+// buildTLSConfig selects the transport protection for this bind: an explicit
+// certificate/key pair enables HTTPS, a non-loopback bind generates an
+// ephemeral self-signed certificate, and the default loopback bind stays HTTP
+// because loopback traffic never traverses the network.
+func (s *PlanStatusServer) buildTLSConfig() (*tls.Config, string, error) {
+	certFile, keyFile := strings.TrimSpace(s.tlsCertFile), strings.TrimSpace(s.tlsKeyFile)
+	if (certFile == "") != (keyFile == "") {
+		return nil, "", fmt.Errorf("status server TLS requires both a certificate file and a private key file")
+	}
+	if certFile != "" {
+		certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, "", fmt.Errorf("load status server TLS certificate: %w", err)
+		}
+		return statusTLSCertificateConfig(certificate)
+	}
+	if loopbackName(s.host) {
+		return nil, "", nil
+	}
+	certificate, err := generateStatusTLSCertificate(s.host)
+	if err != nil {
+		return nil, "", err
+	}
+	return statusTLSCertificateConfig(certificate)
+}
+
+// TLS reports whether the started server serves HTTPS.
+func (s *PlanStatusServer) TLS() bool {
+	return s.fingerprint != ""
+}
+
+// CertificateFingerprint returns the lowercase SHA-256 hex digest of the
+// server's leaf certificate, or "" when served over plain HTTP.
+func (s *PlanStatusServer) CertificateFingerprint() string {
+	return s.fingerprint
+}
+
+// Client returns an HTTP client that authenticates the server by its pinned
+// leaf certificate fingerprint. It is useful for tests and local tooling that
+// need to trust a self-signed or user-supplied certificate.
+func (s *PlanStatusServer) Client() *http.Client {
+	if s.fingerprint == "" {
+		return &http.Client{}
+	}
+	client, err := pinnedHTTPClient(s.fingerprint)
+	if err != nil {
+		return &http.Client{}
+	}
+	return client
 }
 
 func newSessionToken() (string, error) {
@@ -312,9 +385,14 @@ func (s *PlanStatusServer) routes() *http.ServeMux {
 // URL returns the address browsers should open. The server listens on
 // loopback by default, so the printed host is localhost; only when the caller
 // opted into a wider bind via WithBindHost can remote users substitute the
-// machine's external IP with the same port. Valid only after Start.
+// machine's external IP with the same port. TLS sessions use HTTPS. Valid only
+// after Start.
 func (s *PlanStatusServer) URL() string {
-	return fmt.Sprintf("http://localhost:%d/", s.Port())
+	scheme := "http"
+	if s.fingerprint != "" {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://localhost:%d/", scheme, s.Port())
 }
 
 // Port returns the bound port. Valid only after Start.

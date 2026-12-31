@@ -52,6 +52,8 @@ func main() {
 	interactive := flag.Bool("interactive", false, "with -plan or -exec, serve a live HTML status page on a local web server")
 	statusHost := flag.String("status-host", "127.0.0.1",
 		"interface the live status page binds to; loopback by default — setting a non-loopback host (e.g. 0.0.0.0) exposes the page and its execution controls to the network")
+	tlsCert := flag.String("tls-cert", "", "PEM certificate file for serving the live status page over HTTPS (requires -tls-key)")
+	tlsKey := flag.String("tls-key", "", "PEM private key file for serving the live status page over HTTPS (requires -tls-cert)")
 	chat := flag.Bool("chat", false, "connect to the running determined session for a persistent conversation")
 	message := flag.String("m", "", "ask one synchronous question (requires -chat)")
 	mvp := flag.Bool("mvp", false, "create a lean plan for the smallest usable outcome (plan mode only)")
@@ -80,6 +82,11 @@ func main() {
 	link := flag.Bool("link", false, "print the URL of the interactive status page served by a still-running determined process, and exit")
 	flag.Parse()
 
+	if err := validateStatusTLSFlags(*tlsCert, *tlsKey); err != nil {
+		fmt.Fprintf(os.Stderr, "determined: %v\n", err)
+		os.Exit(2)
+	}
+	statusTLS := statusTLSFlags{certFile: *tlsCert, keyFile: *tlsKey}
 	if err := validateChatFlags(*chat, *message, *plan != "", *exec, *reviewPlan, *criteria, *interactive); err != nil {
 		fmt.Fprintf(os.Stderr, "determined: %v\n", err)
 		os.Exit(2)
@@ -183,15 +190,15 @@ func main() {
 		if *reviewPlan {
 			outcome = runReviewPlan(ctx, selected, *budget, *maxStepPasses, *maxFailures, clock, logs)
 		} else if *plan != "" {
-			outcome = runPlan(ctx, selected, planInput(*plan, flag.Args()), planMode, *budget, *maxStepPasses, *maxFailures, *interactive, executing, *statusHost, executor, clock, logs, *milestones)
+			outcome = runPlanWithTLS(ctx, selected, planInput(*plan, flag.Args()), planMode, *budget, *maxStepPasses, *maxFailures, *interactive, executing, *statusHost, statusTLS, executor, clock, logs, *milestones)
 			if shouldExecuteAfterPlan(executing, *interactive, outcome) &&
 				approveExecution(ctx, clients.NewStdinPrompter(os.Stdout, os.Stdin)) {
-				outcome = runHeadlessExec(ctx, executionTool, *statusHost, executor, clock)
+				outcome = runHeadlessExecWithTLS(ctx, executionTool, *statusHost, statusTLS, executor, clock)
 			}
 		} else if *interactive {
-			outcome = runInteractiveExec(ctx, selected, *budget, *maxFailures, *statusHost, executor, clock, logs)
+			outcome = runInteractiveExecWithTLS(ctx, selected, *budget, *maxFailures, *statusHost, statusTLS, executor, clock, logs)
 		} else {
-			outcome = runHeadlessExec(ctx, executionTool, *statusHost, executor, clock)
+			outcome = runHeadlessExecWithTLS(ctx, executionTool, *statusHost, statusTLS, executor, clock)
 		}
 	}
 
@@ -203,6 +210,11 @@ func main() {
 
 	fmt.Fprintf(os.Stderr, "\ndetermined: %s\n", outcome)
 	os.Exit(outcome.ExitCode())
+}
+
+type statusTLSFlags struct {
+	certFile string
+	keyFile  string
 }
 
 func rejectRemovedFlags(args []string) {
@@ -364,6 +376,13 @@ func runChatCommand(ctx context.Context, message string, input io.Reader, output
 		return 1
 	}
 	return 0
+}
+
+func validateStatusTLSFlags(certFile, keyFile string) error {
+	if (certFile == "") != (keyFile == "") {
+		return fmt.Errorf("-tls-cert and -tls-key must be provided together")
+	}
+	return nil
 }
 
 func validateChatFlags(chat bool, message string, planning, executing, reviewing, criteria, interactive bool) error {
@@ -627,6 +646,10 @@ func runUpdateCommand() {
 // local web server shows the session live. Executing selects automatic live
 // execution; otherwise the page offers its Implement button after planning.
 func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.PlanMode, budget time.Duration, maxStepPasses, maxFailures int, interactive, executing bool, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink, milestoneArgs ...bool) models.Outcome {
+	return runPlanWithTLS(ctx, tool, goal, mode, budget, maxStepPasses, maxFailures, interactive, executing, statusHost, statusTLSFlags{}, execute, clock, logs, milestoneArgs...)
+}
+
+func runPlanWithTLS(ctx context.Context, tool models.Tool, goal string, mode models.PlanMode, budget time.Duration, maxStepPasses, maxFailures int, interactive, executing bool, statusHost string, tlsFlags statusTLSFlags, execute planExecutor, clock services.Clock, logs services.LogSink, milestoneArgs ...bool) models.Outcome {
 	cfg := createPlanConfig(tool, goal, mode, budget, maxStepPasses, maxFailures, milestoneArgs...)
 	orchestrator := services.NewPlanOrchestrator(
 		clients.NewExecCommandRunner(),
@@ -640,7 +663,7 @@ func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.Pla
 	if !interactive {
 		return orchestrator.Run(ctx)
 	}
-	return runInteractivePlan(ctx, orchestrator, tool, executing, statusHost, execute, clock)
+	return runInteractivePlanWithTLS(ctx, orchestrator, tool, executing, statusHost, tlsFlags, execute, clock)
 }
 
 // runInteractivePlan wraps a planning run with the live status web server. A
@@ -648,8 +671,12 @@ func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.Pla
 // offers implementation or executes automatically, then stays viewable until
 // the user presses Enter or interrupts.
 func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestrator, tool models.Tool, executing bool, statusHost string, execute planExecutor, clock services.Clock) models.Outcome {
+	return runInteractivePlanWithTLS(ctx, orchestrator, tool, executing, statusHost, statusTLSFlags{}, execute, clock)
+}
+
+func runInteractivePlanWithTLS(ctx context.Context, orchestrator *services.PlanOrchestrator, tool models.Tool, executing bool, statusHost string, tlsFlags statusTLSFlags, execute planExecutor, clock services.Clock) models.Outcome {
 	status := newPlanStatusService(clock, clients.NewGitContextReader().Read(ctx), tool.Identity())
-	server, cleanup, ok := startStatusSession(status, clock, statusHost)
+	server, cleanup, ok := startStatusSessionWithTLS(status, clock, statusHost, tlsFlags)
 	if !ok {
 		return models.OutcomeDroidFailed
 	}
@@ -674,6 +701,10 @@ func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestr
 }
 
 func startStatusSession(status *services.PlanStatusService, clock services.Clock, statusHost string) (*clients.PlanStatusServer, func(), bool) {
+	return startStatusSessionWithTLS(status, clock, statusHost, statusTLSFlags{})
+}
+
+func startStatusSessionWithTLS(status *services.PlanStatusService, clock services.Clock, statusHost string, tlsFlags statusTLSFlags) (*clients.PlanStatusServer, func(), bool) {
 	historyPath := statusLogHistoryPath()
 	history, err := clients.NewSQLiteLogStore(historyPath)
 	if err != nil {
@@ -687,6 +718,9 @@ func startStatusSession(status *services.PlanStatusService, clock services.Clock
 		WithLogSource(status).WithChatResponder(chat).
 		WithTaskControl(status).WithStallChoice(status).WithPromptResponses(status).
 		WithExplainSink(status)
+	if tlsFlags.certFile != "" || tlsFlags.keyFile != "" {
+		server.WithTLS(tlsFlags.certFile, tlsFlags.keyFile)
+	}
 	if err := server.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "determined: %v\n", err)
 		history.Close() //nolint:errcheck // best-effort close on failed start
@@ -695,9 +729,16 @@ func startStatusSession(status *services.PlanStatusService, clock services.Clock
 	}
 	locator, located := sessionLocator()
 	if located {
-		locator.Remember(models.SessionRecord{PID: os.Getpid(), Port: server.Port()}) //nolint:errcheck // -link is a convenience; planning proceeds regardless
+		record := models.SessionRecord{
+			PID: os.Getpid(), Port: server.Port(),
+			TLS: server.TLS(), CertFingerprint: server.CertificateFingerprint(),
+		}
+		locator.Remember(record) //nolint:errcheck // -link is a convenience; planning proceeds regardless
 	}
 	fmt.Fprintf(os.Stdout, "determined: status page at %s\n", server.URL())
+	if fingerprint := server.CertificateFingerprint(); fingerprint != "" {
+		fmt.Fprintf(os.Stdout, "determined: TLS certificate SHA-256 fingerprint %s\n", fingerprint)
+	}
 	fmt.Fprintf(os.Stdout, "determined: recover this link later with `determined -link`\n")
 	cleanup := func() {
 		if located {
@@ -728,8 +769,12 @@ func removeStatusLogHistory(path string) {
 // runHeadlessExec makes an unattended execution observable while preserving
 // execution as the primary outcome when the optional server cannot start.
 func runHeadlessExec(ctx context.Context, tool models.Tool, statusHost string, execute planExecutor, clock services.Clock) models.Outcome {
+	return runHeadlessExecWithTLS(ctx, tool, statusHost, statusTLSFlags{}, execute, clock)
+}
+
+func runHeadlessExecWithTLS(ctx context.Context, tool models.Tool, statusHost string, tlsFlags statusTLSFlags, execute planExecutor, clock services.Clock) models.Outcome {
 	status := newPlanStatusService(clock, clients.NewGitContextReader().Read(ctx), tool.Identity())
-	_, cleanup, ok := startStatusSession(status, clock, statusHost)
+	_, cleanup, ok := startStatusSessionWithTLS(status, clock, statusHost, tlsFlags)
 	if !ok {
 		return continueHeadlessExec(ctx, status, execute, cleanup, false, nil)
 	}
@@ -748,9 +793,13 @@ func continueHeadlessExec(ctx context.Context, status *services.PlanStatusServic
 }
 
 func runInteractiveExec(ctx context.Context, tool models.Tool, budget time.Duration, maxFailures int, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink) models.Outcome {
+	return runInteractiveExecWithTLS(ctx, tool, budget, maxFailures, statusHost, statusTLSFlags{}, execute, clock, logs)
+}
+
+func runInteractiveExecWithTLS(ctx context.Context, tool models.Tool, budget time.Duration, maxFailures int, statusHost string, tlsFlags statusTLSFlags, execute planExecutor, clock services.Clock, logs services.LogSink) models.Outcome {
 	cfg := createPlanConfig(tool, "", models.PlanModeStandard, budget, 0, maxFailures)
 	status := newPlanStatusService(clock, clients.NewGitContextReader().Read(ctx), tool.Identity())
-	server, cleanup, ok := startStatusSession(status, clock, statusHost)
+	server, cleanup, ok := startStatusSessionWithTLS(status, clock, statusHost, tlsFlags)
 	if !ok {
 		return models.OutcomeDroidFailed
 	}
