@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -126,6 +125,8 @@ type PlanStatusServer struct {
 	host        string
 	token       string
 	connections map[*WebSocketConn]struct{}
+	streamsOnce sync.Once
+	streams     *statusStreamLimiter
 	mu          sync.Mutex
 }
 
@@ -362,11 +363,20 @@ func (s *PlanStatusServer) servePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *PlanStatusServer) serveEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	ip, admitted := s.admitStream(w, r)
+	if !admitted {
+		return
+	}
+	defer s.releaseStream(ip)
 	// SSE responses intentionally remain open. Each heartbeat proves the
 	// connection is still live, so the general HTTP write timeout does not fit.
 	http.NewResponseController(w).SetWriteDeadline(time.Time{}) //nolint:errcheck
@@ -479,8 +489,7 @@ func (s *PlanStatusServer) serveAnnotate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var annotation models.Annotation
-	if err := json.NewDecoder(r.Body).Decode(&annotation); err != nil {
-		http.Error(w, "invalid annotation payload", http.StatusBadRequest)
+	if !decodeJSONBody(w, r, statusMaxRequestBodyBytes, &annotation, "invalid annotation payload") {
 		return
 	}
 	annotation.At = s.clock.Now()
@@ -500,6 +509,9 @@ func (s *PlanStatusServer) serveImplement(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !s.authorized(w, r) {
+		return
+	}
+	if !drainLimitedBody(w, r, statusMaxRequestBodyBytes) {
 		return
 	}
 	s.implement.RequestImplement()
@@ -534,8 +546,7 @@ func (s *PlanStatusServer) serveStallChoice(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var guidance models.StallGuidance
-	if err := json.NewDecoder(r.Body).Decode(&guidance); err != nil {
-		http.Error(w, "invalid stall choice payload", http.StatusBadRequest)
+	if !decodeJSONBody(w, r, statusMaxRequestBodyBytes, &guidance, "invalid stall choice payload") {
 		return
 	}
 	if !guidance.Valid() {
@@ -563,8 +574,7 @@ func (s *PlanStatusServer) servePromptResponse(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var response models.PromptResponse
-	if err := json.NewDecoder(r.Body).Decode(&response); err != nil {
-		http.Error(w, "invalid prompt response payload", http.StatusBadRequest)
+	if !decodeJSONBody(w, r, statusMaxRequestBodyBytes, &response, "invalid prompt response payload") {
 		return
 	}
 	switch s.prompts.SubmitPromptResponse(response) {
@@ -589,6 +599,9 @@ func (s *PlanStatusServer) serveExplainStart(w http.ResponseWriter, r *http.Requ
 	if !s.authorized(w, r) {
 		return
 	}
+	if !drainLimitedBody(w, r, statusMaxRequestBodyBytes) {
+		return
+	}
 	if s.explain == nil {
 		http.Error(w, "explain unavailable", http.StatusServiceUnavailable)
 		return
@@ -606,6 +619,9 @@ func (s *PlanStatusServer) serveTaskAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !s.authorized(w, r) {
+		return
+	}
+	if !drainLimitedBody(w, r, statusMaxRequestBodyBytes) {
 		return
 	}
 	if s.taskControl == nil {
@@ -628,6 +644,11 @@ func (s *PlanStatusServer) serveChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden: foreign origin", http.StatusForbidden)
 		return
 	}
+	ip, admitted := s.admitStream(w, r)
+	if !admitted {
+		return
+	}
+	defer s.releaseStream(ip)
 	connection, err := UpgradeWebSocket(w, r)
 	if err != nil {
 		return
@@ -743,20 +764,12 @@ func (s *PlanStatusServer) serveChatAsk(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var request models.ChatRequest
-	reader := http.MaxBytesReader(w, r.Body, webSocketMaxFrame)
-	decoder := json.NewDecoder(reader)
-	if err := decoder.Decode(&request); err != nil || !jsonBodyEnded(decoder) {
-		http.Error(w, "invalid chat payload", http.StatusBadRequest)
+	if !decodeJSONBody(w, r, webSocketMaxFrame, &request, "invalid chat payload") {
 		return
 	}
 	request = request.AsHTTPMessage()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(s.chat.Answer(request)) //nolint:errcheck
-}
-
-func jsonBodyEnded(decoder *json.Decoder) bool {
-	var extra json.RawMessage
-	return decoder.Decode(&extra) == io.EOF
 }
 
 func (s *PlanStatusServer) rememberConnection(connection *WebSocketConn) {
