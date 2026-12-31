@@ -5,4 +5,7 @@ bin
 logs
 STOP.md
 determined
+# Root convention docs are read by the repository-document test in tests/.
 *.md
+!AGENTS.md
+!CLAUDE.md
