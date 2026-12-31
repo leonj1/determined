@@ -8,6 +8,7 @@ import (
 var testHeadingPattern = regexp.MustCompile(`(?m)^#{2,4}\s+Test\s+\d+`)
 var typeLinePattern = regexp.MustCompile(`(?i)\*\*Type:\*\*\s*([^\n]+)`)
 var bddTypePattern = regexp.MustCompile(`(?i)bdd|gherkin`)
+var journeyTypePattern = regexp.MustCompile(`(?i)journey|end-to-end|end to end|e2e`)
 var sequenceDiagramPattern = regexp.MustCompile("(?s)```mermaid\\s*\\n\\s*sequenceDiagram")
 var gherkinFencePattern = regexp.MustCompile("```gherkin")
 var alignmentLinePattern = regexp.MustCompile(`(?i)\*\*Alignment:\*\*\s*(aligned|partial|misaligned)`)
@@ -41,8 +42,8 @@ func (d TestsDocument) HasJourneyTest() bool {
 
 // JourneyTestsMissingDiagrams returns the heading line of every journey test
 // that lacks a mermaid sequence diagram. A section counts as a journey test
-// when its Type line names journey/end-to-end/e2e, or when it is untyped and
-// carries no Gherkin scenario.
+// when its Type line names journey/end-to-end/e2e, or when it names no
+// BDD/Gherkin format and carries no Gherkin scenario.
 func (d TestsDocument) JourneyTestsMissingDiagrams() []string {
 	missing := []string{}
 	for _, section := range d.sections() {
@@ -55,6 +56,37 @@ func (d TestsDocument) JourneyTestsMissingDiagrams() []string {
 		missing = append(missing, strings.SplitN(strings.TrimSpace(section), "\n", 2)[0])
 	}
 	return missing
+}
+
+// UnknownTestType pairs one test section's heading with the `**Type:**` value
+// that names no recognized test format.
+type UnknownTestType struct {
+	Heading string
+	Type    string
+}
+
+// UnknownTestTypes returns every test section whose explicit `**Type:**` line
+// names neither a journey/end-to-end/e2e format nor a BDD/Gherkin format.
+// Untyped sections are skipped because there is no Type value to validate.
+// These values are never silently discarded: isJourney keeps classifying them
+// conservatively so the planner can ask for a correction.
+func (d TestsDocument) UnknownTestTypes() []UnknownTestType {
+	unknown := []UnknownTestType{}
+	for _, section := range d.sections() {
+		match := typeLinePattern.FindStringSubmatch(section)
+		if match == nil {
+			continue
+		}
+		value := strings.TrimSpace(match[1])
+		if bddTypePattern.MatchString(value) || journeyTypePattern.MatchString(value) {
+			continue
+		}
+		unknown = append(unknown, UnknownTestType{
+			Heading: strings.SplitN(strings.TrimSpace(section), "\n", 2)[0],
+			Type:    value,
+		})
+	}
+	return unknown
 }
 
 // TestsMissingAlignment returns the heading line of every test that carries no
@@ -119,12 +151,21 @@ func (d TestsDocument) sections() []string {
 	return sections
 }
 
-// isJourney classifies one test section: an explicit BDD/Gherkin Type line or
-// a gherkin fence marks a BDD test; everything else is a journey test.
+// isJourney classifies one test section. An explicit BDD/Gherkin Type line
+// marks a BDD test and an explicit journey/end-to-end/e2e Type line marks a
+// journey test. An unrecognized Type value falls back to the section's shape:
+// a gherkin fence marks it BDD so a typo cannot force a regeneration pass, and
+// anything else stays a journey test conservatively so an unclear type still
+// requires its diagram.
 func (d TestsDocument) isJourney(section string) bool {
 	match := typeLinePattern.FindStringSubmatch(section)
 	if match != nil {
-		return !bddTypePattern.MatchString(match[1])
+		if bddTypePattern.MatchString(match[1]) {
+			return false
+		}
+		if journeyTypePattern.MatchString(match[1]) {
+			return true
+		}
 	}
 	return !gherkinFencePattern.MatchString(section)
 }

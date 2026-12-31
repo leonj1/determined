@@ -519,6 +519,11 @@ func sizeFindings(plan, steps, tests string) []string {
 	if (size == models.PlanSizeTrivial || size == models.PlanSizeSmall) && testCount > 1 {
 		findings = append(findings, fmt.Sprintf("BLOCKING: %d tests exceeds the %s limit of 1", testCount, size))
 	}
+	for _, unknown := range NewTestsDocument(tests).UnknownTestTypes() {
+		findings = append(findings, fmt.Sprintf(
+			"BLOCKING: %s has unrecognized `**Type:**` value %q; use Journey, End-to-End, E2E, BDD, or Gherkin",
+			unknown.Heading, unknown.Type))
+	}
 	return findings
 }
 
@@ -887,6 +892,11 @@ func (o *PlanOrchestrator) testDiagramFindings(ctx context.Context) ([]string, m
 	if err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.TestsFile, err)
 		return nil, models.OutcomePlanStalled, true
+	}
+	for _, unknown := range doc.UnknownTestTypes() {
+		fmt.Fprintf(o.terminal,
+			"determined: %s has unrecognized **Type:** %q in %s; expected Journey, End-to-End, E2E, BDD, or Gherkin\n",
+			unknown.Heading, unknown.Type, o.cfg.TestsFile)
 	}
 	if !journeyDiagramsRequired(size, doc) {
 		return nil, models.OutcomePlanReady, false

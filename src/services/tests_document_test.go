@@ -159,3 +159,46 @@ func TestVerdictFreeSectionIsNotMisaligned(t *testing.T) {
 		t.Fatalf("misaligned = %v, want only the case-insensitive misaligned test", misaligned)
 	}
 }
+
+func TestUnknownTestTypeOnGherkinScenarioDoesNotRequireJourneyDiagram(t *testing.T) {
+	doc := services.NewTestsDocument(
+		"### Test 1: login\n**Type:** bhd\n```gherkin\nScenario: login\n```\n")
+
+	if missing := doc.JourneyTestsMissingDiagrams(); len(missing) != 0 {
+		t.Fatalf("missing = %v, want none \u2014 a misspelled Type on a Gherkin scenario must not demand a journey diagram", missing)
+	}
+}
+
+func TestUnknownTestTypeWithoutGherkinStaysConservativeJourney(t *testing.T) {
+	doc := services.NewTestsDocument(
+		"### Test 1: checkout\n**Type:** integration\nUser checks out.\n")
+
+	missing := doc.JourneyTestsMissingDiagrams()
+
+	if len(missing) != 1 || missing[0] != "### Test 1: checkout" {
+		t.Fatalf("missing = %v, want the unknown-typed section treated as a journey", missing)
+	}
+}
+
+func TestUnknownTestTypesListsOnlyUnrecognizedValues(t *testing.T) {
+	doc := services.NewTestsDocument(
+		"### Test 1: signup journey\n**Type:** Journey\n\n" +
+			"### Test 2: login scenario\n**Type:** Gherkin\n\n" +
+			"### Test 3: checkout journey\n**Type:** End-to-End\n\n" +
+			"### Test 4: saves key journey\n**Type:** e2e\n\n" +
+			"### Test 5: typo scenario\n**Type:** bhd\n\n" +
+			"### Test 6: integration check\n**Type:** integration\n\n" +
+			"### Test 7: untyped\nNarrative only.\n")
+
+	unknown := doc.UnknownTestTypes()
+
+	if len(unknown) != 2 {
+		t.Fatalf("unknown = %v, want the two unrecognized Type values", unknown)
+	}
+	if unknown[0] != (services.UnknownTestType{Heading: "### Test 5: typo scenario", Type: "bhd"}) {
+		t.Fatalf("unknown[0] = %+v, want the bhd test", unknown[0])
+	}
+	if unknown[1] != (services.UnknownTestType{Heading: "### Test 6: integration check", Type: "integration"}) {
+		t.Fatalf("unknown[1] = %+v, want the integration test", unknown[1])
+	}
+}

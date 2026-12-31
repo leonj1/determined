@@ -380,6 +380,49 @@ func TestMediumPlanStillRequiresJourneyDiagram(t *testing.T) {
 	}
 }
 
+// A misspelled Gherkin Type value must be flagged for correction instead of
+// silently forcing a journey regeneration: the section still classifies as
+// BDD by its fence, and planning reports the unrecognized value as a finding.
+func TestUnrecognizedTestTypeIsFlaggedAsAPlanningFinding(t *testing.T) {
+	fs := newFakeFileStore()
+	plan := withSize("# PLAN\n\n## Review profile\n\n**Risk tags:** none\n**Reviews required:** none", "medium")
+	badTests := "### Test 1: login\n**Type:** bhd\n```gherkin\nScenario: login\n```\n**Alignment:** aligned\n"
+	fixedTests := "### Test 1: login\n**Type:** BDD\n```gherkin\nScenario: login\n```\n**Alignment:** aligned\n"
+	fs.Write("PLAN.md", plan)
+	fs.Write("STEPS.md", "1. Build everything")
+	fs.Write("TESTS.md", badTests)
+	cfg := planConfig(0) // medium plans allow their size-based refine passes
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1, 3:
+			fs.Write("REFINEMENTS.md", "NONE")
+		case 2:
+			if !strings.Contains(fs.data["REFINEMENTS.md"], "unrecognized `**Type:**` value \"bhd\"") {
+				t.Fatalf("refiner did not receive the type finding: %q", fs.data["REFINEMENTS.md"])
+			}
+			fs.Write("TESTS.md", fixedTests)
+		}
+		return nil
+	}}
+	var terminal strings.Builder
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReady {
+		t.Fatalf("expected a ready plan after correcting the Type value, got %v", outcome)
+	}
+	if runner.calls != 3 || runner.prompt(2) != "refine" {
+		t.Fatalf("expected assess, refine, assess; got %d calls, invocations %v", runner.calls, runner.invocations)
+	}
+	if fs.data["TESTS.md"] != fixedTests {
+		t.Fatalf("expected the corrected TESTS.md to remain, got %q", fs.data["TESTS.md"])
+	}
+	if !strings.Contains(terminal.String(), "unrecognized **Type:** \"bhd\"") {
+		t.Fatalf("expected a terminal validation notice before refinement, got:\n%s", terminal.String())
+	}
+}
+
 func TestTrivialPlanWithThreeTestsIsAPlanningFinding(t *testing.T) {
 	fs := newFakeFileStore()
 	cfg := planConfig(0)
