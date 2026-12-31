@@ -32,7 +32,9 @@ func locatorForURL(t *testing.T, serverURL string) fixedChatLocator {
 	if err != nil {
 		t.Fatalf("parse server port: %v", err)
 	}
-	return fixedChatLocator{link: models.SessionLink{URL: serverURL, PID: 1, Port: port}}
+	return fixedChatLocator{link: models.SessionLink{
+		URL: serverURL, PID: 1, Port: port, Token: pageTokenAtURL(t, serverURL),
+	}}
 }
 
 func TestChatClientOneShotPrintsTheCorrelatedReply(t *testing.T) {
@@ -62,6 +64,18 @@ func TestChatClientInteractivePrintsRepliesBeforeEOFClose(t *testing.T) {
 	text := output.String()
 	if !strings.Contains(text, "2 of 3 steps") || !strings.Contains(text, "ship agent chat") {
 		t.Fatalf("interactive output = %q, want both replies", text)
+	}
+}
+
+func TestChatClientReportsRejectedToken(t *testing.T) {
+	chatServer, _, stop := startChatServer(t)
+	defer stop()
+	locator := locatorForURL(t, chatServer.URL())
+	locator.link.Token = ""
+	client := services.NewChatClient(locator, clients.NewWebSocketDialer(), strings.NewReader(""), &bytes.Buffer{}, time.Second)
+
+	if err := client.Ask(context.Background(), "status"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("error = %v, want a 403 session-token rejection", err)
 	}
 }
 

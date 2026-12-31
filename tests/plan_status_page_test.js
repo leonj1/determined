@@ -80,10 +80,14 @@ function createPageEnvironment(location = { pathname: "/goal", hash: "" }) {
   const document = createFakeDocument(registry, tabs, panels, testTabs);
   const historyCalls = [];
   const window = createFakeWindow(location, windowListeners);
-  const context = vm.createContext(createFakeGlobals(document, window, historyCalls));
+  const globals = createFakeGlobals(document, window, historyCalls);
+  const context = vm.createContext(globals);
   vm.runInContext(markedSource, context);
   vm.runInContext(pageScript, context);
-  return { context, historyCalls, registry, run: (source) => vm.runInContext(source, context) };
+  return {
+    context, historyCalls, registry, eventSources: globals.eventSources,
+    run: (source) => vm.runInContext(source, context),
+  };
 }
 
 function createTabNodes(registry, names) {
@@ -135,12 +139,17 @@ function createFakeWindow(location, listeners) {
 }
 
 function createFakeGlobals(document, window, historyCalls) {
+  const eventSources = [];
   return {
     Diff2Html: { html: () => "DIFF2HTML_MARKER" },
     EventSource: class {
-      constructor() { this.onmessage = null; this.onerror = null; this.listeners = {}; }
+      constructor(sourceUrl) {
+        eventSources.push(sourceUrl);
+        this.onmessage = null; this.onerror = null; this.listeners = {};
+      }
       addEventListener(name, listener) { this.listeners[name] = listener; }
     },
+    eventSources,
     console,
     document,
     fetch: () => Promise.resolve(),
@@ -435,6 +444,32 @@ test("streamed log lines render as bounded plain text, never markdown", () => {
     browser.run(`logViews.plan.bodies[0].children.map((child) => child.textContent).join("|")`),
     "## Result|- **first**",
   );
+});
+
+test("the page authenticates its event stream and log fetches with the session token", async () => {
+  const browser = createPageEnvironment();
+  assert.deepEqual(browser.eventSources, ["/events?token=test-session-token"]);
+
+  const calls = JSON.parse(await browser.run(`
+    globalThis.logFetchCalls = [];
+    fetch = (url, options) => {
+      logFetchCalls.push({ url, headers: options && options.headers });
+      return Promise.resolve({ ok: true, json: async () => ({ lines: [], nextSeq: 3, latestSeq: 3 }) });
+    };
+    logTailing = true; logCursor = 0;
+    fetchOneLogBatch().then(() => JSON.stringify(logFetchCalls));
+  `));
+  assert.equal(calls[0].url, "/logs?since=0");
+  assert.equal(calls[0].headers["X-Session-Token"], "test-session-token");
+
+  const older = JSON.parse(await browser.run(`
+    globalThis.logFetchCalls = [];
+    logWindow = [{ seq: 5, stream: "exec", entry: 0, text: "older\\n" }];
+    logBackFetchRunning = false;
+    fetchOlderLogs().then(() => JSON.stringify(logFetchCalls));
+  `));
+  assert.equal(older[0].url, "/logs?before=5");
+  assert.equal(older[0].headers["X-Session-Token"], "test-session-token");
 });
 
 test("tail batches append in place without rebuilding earlier line nodes", () => {

@@ -51,7 +51,7 @@ func main() {
 	criteria := flag.Bool("criteria", false, "interactively capture BDD journey tests into CRITERIA.md; with -plan or -exec, the session runs first and the tests become required acceptance criteria")
 	interactive := flag.Bool("interactive", false, "with -plan or -exec, serve a live HTML status page on a local web server")
 	statusHost := flag.String("status-host", "127.0.0.1",
-		"interface the live status page binds to; loopback by default — setting a non-loopback host (e.g. 0.0.0.0) exposes the page and its execution controls to the network")
+		"interface the live status page binds to; loopback by default — setting a non-loopback host (e.g. 0.0.0.0) exposes the page, session output, and its execution controls to the network")
 	chat := flag.Bool("chat", false, "connect to the running determined session for a persistent conversation")
 	message := flag.String("m", "", "ask one synchronous question (requires -chat)")
 	mvp := flag.Bool("mvp", false, "create a lean plan for the smallest usable outcome (plan mode only)")
@@ -695,7 +695,7 @@ func startStatusSession(status *services.PlanStatusService, clock services.Clock
 	}
 	locator, located := sessionLocator()
 	if located {
-		locator.Remember(models.SessionRecord{PID: os.Getpid(), Port: server.Port()}) //nolint:errcheck // -link is a convenience; planning proceeds regardless
+		locator.Remember(models.SessionRecord{PID: os.Getpid(), Port: server.Port(), Token: server.SessionToken()}) //nolint:errcheck // -link is a convenience; planning proceeds regardless
 	}
 	fmt.Fprintf(os.Stdout, "determined: status page at %s\n", server.URL())
 	fmt.Fprintf(os.Stdout, "determined: recover this link later with `determined -link`\n")

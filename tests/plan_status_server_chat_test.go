@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -83,9 +84,17 @@ func postChatAsk(t *testing.T, server *clients.PlanStatusServer, body string) *h
 	return resp
 }
 
-func dialChat(t *testing.T, url string) *clients.WebSocketConn {
+func dialChat(t *testing.T, serverURL string) *clients.WebSocketConn {
 	t.Helper()
-	address := strings.Replace(url, "http://", "ws://", 1) + "chat"
+	return dialChatWithToken(t, serverURL, pageTokenAtURL(t, serverURL))
+}
+
+func dialChatWithToken(t *testing.T, serverURL, token string) *clients.WebSocketConn {
+	t.Helper()
+	address := strings.Replace(serverURL, "http://", "ws://", 1) + "chat"
+	if token != "" {
+		address += "?token=" + url.QueryEscape(token)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	connection, err := clients.DialWebSocket(ctx, address)
@@ -118,6 +127,21 @@ func readChatJSON(t *testing.T, connection *clients.WebSocketConn) models.ChatRe
 		t.Fatalf("decode response %q: %v", payload, err)
 	}
 	return response
+}
+
+func TestWebSocketChatRejectsMissingSessionToken(t *testing.T) {
+	server, _, stop := startChatServer(t)
+	defer stop()
+	address := strings.Replace(server.URL(), "http://", "ws://", 1) + "chat"
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	connection, err := clients.DialWebSocket(ctx, address)
+	if connection != nil {
+		connection.Close() //nolint:errcheck
+	}
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("tokenless dial error = %v, want 403 session-token rejection", err)
+	}
 }
 
 func TestWebSocketChatCorrelatesMessageAndReply(t *testing.T) {

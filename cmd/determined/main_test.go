@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"determined/src/clients"
 	"determined/src/models"
 	"determined/src/services"
 )
@@ -188,6 +189,34 @@ func TestHeadlessExecutionReceivesLiveStatusAndCleansUpSession(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".determined", "session.json")); !os.IsNotExist(err) {
 		t.Fatalf("session record remains after execution: %v", err)
+	}
+}
+
+func TestStatusSessionRecordCarriesTokenForChatDiscovery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	clock := fixedClock{now: time.Now()}
+	status := newPlanStatusService(clock, models.GitContext{}, models.ToolIdentity{})
+	server, cleanup, started := startStatusSession(status, clock, "127.0.0.1")
+	if !started {
+		t.Fatal("startStatusSession() failed, want a serving session")
+	}
+	defer cleanup()
+
+	path := filepath.Join(home, ".determined", "session.json")
+	record, err := clients.NewFileSessionRecordStore(path).Load()
+	if err != nil {
+		t.Fatalf("load session record: %v", err)
+	}
+	if record.Token == "" || record.Token != server.SessionToken() {
+		t.Fatalf("recorded token = %q, want the server's live session token", record.Token)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat session record: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("session record permissions = %o, want 600", info.Mode().Perm())
 	}
 }
 

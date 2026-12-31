@@ -7,16 +7,18 @@ import "fmt"
 // owns it. It is a claim, not a guarantee — the port may have been recycled and
 // the process may be long gone, so a reader must verify both before trusting it.
 type SessionRecord struct {
-	PID  int `json:"pid"`
-	Port int `json:"port"`
+	PID   int    `json:"pid"`
+	Port  int    `json:"port"`
+	Token string `json:"token,omitempty"`
 }
 
 // SessionLink is a status page URL that has been confirmed live: its process is
 // running, its port is listening, and it answered with a status page.
 type SessionLink struct {
-	URL  string
-	PID  int
-	Port int
+	URL   string
+	PID   int
+	Port  int
+	Token string
 }
 
 // URLFor returns the address browsers should open for this record. The server

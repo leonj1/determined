@@ -75,7 +75,7 @@ func (f *fakeStatusPageProbe) Serving(url string) bool {
 // TestLocateConfirmsLiveSession proves a link is returned only after both the
 // process and the page were actually probed, and that the record survives.
 func TestLocateConfirmsLiveSession(t *testing.T) {
-	records := &fakeSessionRecordStore{record: models.SessionRecord{PID: 4242, Port: 8931}, present: true}
+	records := &fakeSessionRecordStore{record: models.SessionRecord{PID: 4242, Port: 8931, Token: "session-token"}, present: true}
 	processes := &fakeProcessProbe{alive: map[int]bool{4242: true}}
 	pages := &fakeStatusPageProbe{serving: map[string]bool{"http://localhost:8931/": true}}
 
@@ -89,6 +89,9 @@ func TestLocateConfirmsLiveSession(t *testing.T) {
 	}
 	if link.PID != 4242 || link.Port != 8931 {
 		t.Errorf("link = %+v, want PID 4242 and Port 8931", link)
+	}
+	if link.Token != "session-token" {
+		t.Errorf("Token = %q, want %q", link.Token, "session-token")
 	}
 	if len(processes.asked) != 1 || processes.asked[0] != 4242 {
 		t.Errorf("process probe asked %v, want exactly [4242]", processes.asked)

@@ -85,12 +85,15 @@ its execution controls; pass `--status-host` with a non-loopback interface
 loopback bind, requests whose `Host` header is not a local name
 (`localhost`/`127.0.0.1`/`[::1]` with the bound port) are rejected, and the
 WebSocket chat upgrade rejects a non-local `Origin`, defeating DNS-rebinding
-and cross-site use. Every state-changing endpoint (`/implement`, `/annotate`,
-`/task/skip`, `/task/stop`, `/stall/choice`, `/explain/start`, `/chat/ask`)
-additionally requires an unguessable per-session token in the
-`X-Session-Token` header, regardless of bind host; the served page embeds it
-in a `session-token` meta tag and sends it automatically, so a hostile page in
-your browser cannot forge those requests. The page is also served with
+and cross-site use. Every status, log, chat, and state-changing endpoint (`/events`, `/logs`,
+`/chat`, `/implement`, `/annotate`, `/task/skip`, `/task/stop`, `/stall/choice`,
+`/prompt/respond`, `/explain/start`, `/chat/ask`) requires an unguessable
+per-session token, regardless of bind host — in the `X-Session-Token` header,
+or in a `token` query parameter for browser APIs such as `EventSource` that
+cannot set headers. The served page embeds it in a `session-token` meta tag
+and sends it automatically, so a hostile page in your browser cannot read
+session status or log output, or forge requests. `determined -chat` reads the
+token from the verified session record. The page is also served with
 `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`,
 so no site can embed it in an iframe to clickjack its controls.
 
@@ -316,7 +319,7 @@ ideally a clean git checkout, so every change is reviewable and revertible.
 | `--exec`         | `false`  | Run the execute loop against `PLAN.md` + `STEPS.md`. Add `--interactive` to seed the live page from existing planning documents, stream execution, and annotate then retry a failed run. With `--plan`, execution follows successful planning only after an affirmative answer to `Plan approved — begin execution? [y/N]`; incompatible with `--review-plan`. Without an operation flag, execution is the default. |
 | `--review-plan`  | `false`  | Critique existing `PLAN.md` + `STEPS.md`, interview the user about consequential choices, and revise without executing. |
 | `--criteria`     | `false`  | Interactively capture BDD journey tests into `CRITERIA.md` (accept / modify / skip / end / cancel per proposal). Runs before `--plan` / `-exec` when combined; incompatible with `--review-plan`. |
-| `--status-host`  | `127.0.0.1` | Interface the live status page binds to. Loopback by default; setting a non-loopback host (e.g. `0.0.0.0`) exposes the page — including its state-changing controls such as Implement — to the network. |
+| `--status-host`  | `127.0.0.1` | Interface the live status page binds to. Loopback by default; setting a non-loopback host (e.g. `0.0.0.0`) exposes the page, its session output, and its state-changing controls such as Implement to the network. |
 | `--interactive`  | `false`  | With `--plan` or `--exec`, serve a live HTML status page showing planning documents and workflow steps. Application-owned planning questions appear as browser modals and are answered there. A trivial, self-contained UI change may include a generated demo beneath the Plan tab. For an existing plan, execution starts immediately; after failure, annotate the page and click Implement to retry in the same session. After success, the Explanation tab (`/explain`) shows an AI-generated walkthrough with colored diffs, followed by a five-question Quiz tab (`/quiz`) whose questions link to their source explanation sections. |
 | `--link`         | `false`  | Print the URL of the status page served by a live interactive or headless execution session, then exit. Prints the URL on exit `0` only after verifying the process, port, and determined status page; otherwise exits `1`. |
 | `--chat`         | `false`  | Connect to the verified live session over WebSocket, subscribe to events, and exchange stdin lines for replies. Incompatible with run/session mode flags. |
