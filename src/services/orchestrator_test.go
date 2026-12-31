@@ -22,17 +22,32 @@ type fakeClock struct{ now time.Time }
 func (c *fakeClock) Now() time.Time          { return c.now }
 func (c *fakeClock) advance(d time.Duration) { c.now = c.now.Add(d) }
 
-// fakeLog is an in-memory iteration log.
-type fakeLog struct{ buf bytes.Buffer }
+// fakeLog is an in-memory iteration log that can inject a failed Close.
+type fakeLog struct {
+	buf      bytes.Buffer
+	closeErr error
+	closed   bool
+}
 
 func (l *fakeLog) Write(p []byte) (int, error) { return l.buf.Write(p) }
-func (l *fakeLog) Close() error                { return nil }
+func (l *fakeLog) Close() error {
+	l.closed = true
+	return l.closeErr
+}
 
-// fakeLogSink records every iteration log it opens.
-type fakeLogSink struct{ opened []*fakeLog }
+// fakeLogSink records every iteration log it opens. closeErr injects a failed
+// Close; closeErrOn limits the failure to the 1-based opened log.
+type fakeLogSink struct {
+	opened     []*fakeLog
+	closeErr   error
+	closeErrOn int
+}
 
 func (s *fakeLogSink) OpenIteration(int) (io.WriteCloser, error) {
 	l := &fakeLog{}
+	if s.closeErr != nil && (s.closeErrOn == 0 || s.closeErrOn == len(s.opened)+1) {
+		l.closeErr = s.closeErr
+	}
 	s.opened = append(s.opened, l)
 	return l, nil
 }
@@ -1700,5 +1715,39 @@ func TestRunAbortsWhenStepsFileVanishesMidRun(t *testing.T) {
 	}
 	if runner.calls != 1 {
 		t.Fatalf("expected the loop to abort once STEPS.md is unreadable, got %d runs", runner.calls)
+	}
+}
+
+func TestIterationLogCloseFailureWarnsOnTerminal(t *testing.T) {
+	fs := stepsFileStore()
+	logs := &fakeLogSink{closeErr: errors.New("disk full")}
+	var terminal strings.Builder
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("STEPS.md", twoStepsFirstChecked)
+		case 2:
+			fs.Write("STEPS.md", twoStepsAllChecked)
+		case 3: // the docs update
+		case 4: // the whole-plan audit approves
+			fs.Write("STOP.md", "audit: plan satisfied")
+		}
+		return nil
+	}}
+	o := services.NewOrchestrator(runner, fs, &fakeClock{now: time.Now()}, logs, &terminal, config(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeStopped || outcome.ExitCode() != 0 {
+		t.Fatalf("expected log close warnings not to hide the run outcome, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	warning := "determined: warning: could not flush iteration log: disk full"
+	if got := strings.Count(terminal.String(), warning); got != len(logs.opened) {
+		t.Fatalf("expected %d flush warnings (one per iteration log), got %d in:\n%s", len(logs.opened), got, terminal.String())
+	}
+	for i, log := range logs.opened {
+		if !log.closed {
+			t.Fatalf("iteration log %d was not closed", i+1)
+		}
 	}
 }

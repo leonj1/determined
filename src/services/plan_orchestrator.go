@@ -695,7 +695,7 @@ func (o *PlanOrchestrator) attemptInvocation(
 	if err != nil {
 		return err
 	}
-	defer log.Close()
+	defer closeIterationLog(log, o.terminal)
 	out := io.MultiWriter(o.terminal, log)
 	writeProgress(out, o.clock, progress)
 	notifyProgress(o.status, progress)

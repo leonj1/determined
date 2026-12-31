@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -281,5 +282,27 @@ func TestPlanningTreatsCriteriaAsRequiredAcceptanceTests(t *testing.T) {
 		if !strings.Contains(prompt, expected) {
 			t.Fatalf("expected the planning prompt to contain %q", expected)
 		}
+	}
+}
+
+func TestCriteriaWarnsWhenIterationLogCannotBeFlushed(t *testing.T) {
+	fs := newFakeFileStore()
+	prompter := &fakePrompter{answers: []string{"login journey", "a", ""}}
+	logs := &fakeLogSink{closeErr: errors.New("disk full")}
+	var terminal strings.Builder
+	o := services.NewCriteriaOrchestrator(
+		draftingRunner(fs), fs, prompter, &fakeClock{now: time.Now()}, logs, &terminal, criteriaConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaReady {
+		t.Fatalf("expected the criteria session to finish despite the log close warning, got %v", outcome)
+	}
+	if len(logs.opened) != 1 || !logs.opened[0].closed {
+		t.Fatalf("expected one closed iteration log, got %d", len(logs.opened))
+	}
+	warning := "determined: warning: could not flush iteration log: disk full"
+	if !strings.Contains(terminal.String(), warning) {
+		t.Fatalf("expected a flush warning on the terminal, got:\n%s", terminal.String())
 	}
 }

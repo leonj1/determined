@@ -319,7 +319,7 @@ func (o *CriteriaOrchestrator) runInvocation(
 	if err != nil {
 		return models.OutcomeDroidFailed, true
 	}
-	defer log.Close()
+	defer closeIterationLog(log, o.terminal)
 	out := io.MultiWriter(o.terminal, log)
 	writeProgress(out, o.clock, progress)
 	if err := o.runner.Run(ctx, inv, out); err != nil {
