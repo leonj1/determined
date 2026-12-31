@@ -66,6 +66,7 @@ func postImplementWithToken(t *testing.T, server *clients.PlanStatusServer, url 
 	if err != nil {
 		t.Fatalf("build POST %s: %v", url, err)
 	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(clients.StatusSessionTokenHeader, server.SessionToken())
 	response, err := http.DefaultClient.Do(req)
 	if err != nil {

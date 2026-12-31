@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -280,6 +281,61 @@ func (s *PlanStatusServer) allowedOrigin(origin string) bool {
 	return s.allowedHost(parsed.Host)
 }
 
+// stateChangingGuard applies the browser-request defenses to every POST route
+// that mutates session state: a same-origin Origin/Referer, the per-session
+// token, and a JSON content type. Other methods pass through so the handler
+// answers with 405.
+func (s *PlanStatusServer) stateChangingGuard(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if !s.allowedStateChangingOrigin(r) {
+				http.Error(w, "forbidden: foreign origin", http.StatusForbidden)
+				return
+			}
+			if !s.authorized(w, r) {
+				return
+			}
+			if !isJSONContentType(r.Header.Get("Content-Type")) {
+				http.Error(w, "unsupported media type: application/json required", http.StatusUnsupportedMediaType)
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+// allowedStateChangingOrigin admits a POST only when the browser-supplied
+// Origin (or Referer when Origin is absent) names this server's origin. A
+// cross-site form or no-cors fetch carries the attacker's Origin, so rejecting
+// foreign values blocks CSRF before the token check; non-browser clients send
+// neither header and remain admitted.
+func (s *PlanStatusServer) allowedStateChangingOrigin(r *http.Request) bool {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		return s.allowedStateChangingOriginValue(r, origin)
+	}
+	if referer := r.Header.Get("Referer"); referer != "" {
+		return s.allowedStateChangingOriginValue(r, referer)
+	}
+	return true
+}
+
+func (s *PlanStatusServer) allowedStateChangingOriginValue(r *http.Request, value string) bool {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if loopbackName(s.host) {
+		name, port := splitHostOptionalPort(parsed.Host)
+		return loopbackName(name) && port == strconv.Itoa(s.Port())
+	}
+	return strings.EqualFold(parsed.Host, r.Host)
+}
+
+func isJSONContentType(value string) bool {
+	mediaType, _, err := mime.ParseMediaType(value)
+	return err == nil && strings.EqualFold(mediaType, "application/json")
+}
+
 // authorized admits requests presenting the per-session token; everything else
 // — including requests arriving before Start assigned one — is refused.
 func (s *PlanStatusServer) authorized(w http.ResponseWriter, r *http.Request) bool {
@@ -297,15 +353,15 @@ func (s *PlanStatusServer) routes() *http.ServeMux {
 	mux.HandleFunc("/", s.servePage)
 	mux.HandleFunc("/events", s.serveEvents)
 	mux.HandleFunc("/logs", s.serveLogs)
-	mux.HandleFunc("/annotate", s.serveAnnotate)
-	mux.HandleFunc("/implement", s.serveImplement)
-	mux.HandleFunc("/task/skip", s.serveTaskSkip)
-	mux.HandleFunc("/task/stop", s.serveTaskStop)
-	mux.HandleFunc("/stall/choice", s.serveStallChoice)
-	mux.HandleFunc("/prompt/respond", s.servePromptResponse)
-	mux.HandleFunc("/explain/start", s.serveExplainStart)
+	mux.HandleFunc("/annotate", s.stateChangingGuard(s.serveAnnotate))
+	mux.HandleFunc("/implement", s.stateChangingGuard(s.serveImplement))
+	mux.HandleFunc("/task/skip", s.stateChangingGuard(s.serveTaskSkip))
+	mux.HandleFunc("/task/stop", s.stateChangingGuard(s.serveTaskStop))
+	mux.HandleFunc("/stall/choice", s.stateChangingGuard(s.serveStallChoice))
+	mux.HandleFunc("/prompt/respond", s.stateChangingGuard(s.servePromptResponse))
+	mux.HandleFunc("/explain/start", s.stateChangingGuard(s.serveExplainStart))
 	mux.HandleFunc("/chat", s.serveChat)
-	mux.HandleFunc("/chat/ask", s.serveChatAsk)
+	mux.HandleFunc("/chat/ask", s.stateChangingGuard(s.serveChatAsk))
 	return mux
 }
 
