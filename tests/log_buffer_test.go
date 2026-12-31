@@ -41,6 +41,10 @@ func (f *fakeLogBuffer) Since(since models.LogSequence, limit models.LogBatchSiz
 	return batch
 }
 
+func (f *fakeLogBuffer) Dump() []models.LogLine {
+	return append([]models.LogLine{}, f.lines...)
+}
+
 func (f *fakeLogBuffer) Subscribe() (<-chan struct{}, func()) {
 	ch := make(chan struct{}, 1)
 	f.subscribers = append(f.subscribers, ch)
@@ -89,6 +93,29 @@ func TestCircularLogBufferAdvancesThroughBoundedBatches(t *testing.T) {
 		t.Fatalf("second cursor = %d/%d, want 4/5", second.Next, second.Latest)
 	}
 	assertLogSequences(t, second, []models.LogSequence{3, 4})
+}
+
+func TestCircularLogBufferDumpReturnsRetainedLinesInSequenceOrder(t *testing.T) {
+	buffer := services.NewCircularLogBuffer(3)
+	buffer.Append(models.LogStreamPlan, 0, "one\ntwo\n")
+	buffer.Append(models.LogStreamExec, 1, "three\nfour\n")
+
+	lines := buffer.Dump()
+	if len(lines) != 3 {
+		t.Fatalf("dump returned %d lines, want the 3 retained lines", len(lines))
+	}
+	for i, want := range []models.LogSequence{2, 3, 4} {
+		if lines[i].Sequence != want {
+			t.Fatalf("dump line %d sequence = %d, want %d", i, lines[i].Sequence, want)
+		}
+	}
+	if lines[0].Stream != models.LogStreamPlan || lines[0].Entry != 0 ||
+		lines[1].Stream != models.LogStreamExec || lines[1].Entry != 1 {
+		t.Fatalf("dump lines = %+v, want line provenance preserved", lines)
+	}
+	if empty := services.NewCircularLogBuffer(3).Dump(); len(empty) != 0 {
+		t.Fatalf("empty buffer dump = %+v, want no lines", empty)
+	}
 }
 
 func TestCircularLogBufferCoalescesAdvanceSignalsWhileClientIsIdle(t *testing.T) {

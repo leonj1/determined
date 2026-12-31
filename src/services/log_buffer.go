@@ -11,6 +11,7 @@ import (
 type LogBuffer interface {
 	Append(models.LogStream, models.LogEntryIndex, string) []models.LogLine
 	Since(models.LogSequence, models.LogBatchSize) models.LogBatch
+	Dump() []models.LogLine
 	Subscribe() (<-chan struct{}, func())
 }
 
@@ -82,6 +83,22 @@ func (b *CircularLogBuffer) Since(since models.LogSequence, limit models.LogBatc
 		batch.Next = sequence
 	}
 	return batch
+}
+
+// Dump returns every retained line in sequence order from a single lock
+// acquisition, so a caller that needs the whole buffer avoids walking batches.
+func (b *CircularLogBuffer) Dump() []models.LogLine {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.latest == 0 {
+		return []models.LogLine{}
+	}
+	oldest := b.oldest()
+	lines := make([]models.LogLine, int(b.latest-oldest+1))
+	for i := range lines {
+		lines[i] = b.line(oldest + models.LogSequence(i))
+	}
+	return lines
 }
 
 func (b *CircularLogBuffer) firstAvailable(since models.LogSequence) (models.LogSequence, *models.LogGap) {

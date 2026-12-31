@@ -9,9 +9,8 @@ import (
 )
 
 const (
-	chatLogLimit      = 10
-	chatBodyLimit     = 2000
-	chatLogBatchLimit = 200
+	chatLogLimit  = 10
+	chatBodyLimit = 2000
 )
 
 // ChatStatusSource supplies live state and retained output for answers/events.
@@ -19,6 +18,7 @@ type ChatStatusSource interface {
 	Snapshot() models.PlanSessionStatus
 	Subscribe() (<-chan models.PlanSessionStatus, func())
 	LogsSince(models.LogSequence, models.LogBatchSize) models.LogBatch
+	LogLines() []models.LogLine
 }
 
 // ChatService answers chat requests deterministically from session state.
@@ -57,19 +57,7 @@ func (s *ChatService) snapshotWithLogBodies() models.PlanSessionStatus {
 }
 
 func (s *ChatService) logLines() []models.LogLine {
-	var lines []models.LogLine
-	var cursor, target models.LogSequence
-	for {
-		batch := s.source.LogsSince(cursor, chatLogBatchLimit)
-		if target == 0 {
-			target = batch.Latest
-		}
-		lines = append(lines, batch.Lines...)
-		if batch.Next >= target || batch.Next == cursor {
-			return lines
-		}
-		cursor = batch.Next
-	}
+	return s.source.LogLines()
 }
 
 func logBodies(snapshot models.PlanSessionStatus, lines []models.LogLine) ([]string, []string) {

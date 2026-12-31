@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,76 @@ func TestUnknownChatRequestReturnsCorrelatedError(t *testing.T) {
 
 	if response.ID != "9" || response.Type != models.ChatResponseError || response.Error != "unknown request type" {
 		t.Fatalf("response = %+v, want correlated unknown-type error", response)
+	}
+}
+
+// countingChatSource serves a fixed snapshot and retained lines while recording
+// which log retrieval path the chat service took.
+type countingChatSource struct {
+	snapshot      models.PlanSessionStatus
+	lines         []models.LogLine
+	logsSince     int
+	logLinesCalls int
+}
+
+func (s *countingChatSource) Snapshot() models.PlanSessionStatus { return s.snapshot }
+
+func (s *countingChatSource) Subscribe() (<-chan models.PlanSessionStatus, func()) {
+	updates := make(chan models.PlanSessionStatus, 1)
+	updates <- s.snapshot
+	return updates, func() {}
+}
+
+func (s *countingChatSource) LogsSince(since models.LogSequence, limit models.LogBatchSize) models.LogBatch {
+	s.logsSince++
+	batch := models.LogBatch{Lines: []models.LogLine{}, Next: since, Latest: models.LogSequence(len(s.lines))}
+	for _, line := range s.lines {
+		if line.Sequence <= since || len(batch.Lines) >= int(limit) {
+			continue
+		}
+		batch.Lines = append(batch.Lines, line)
+		batch.Next = line.Sequence
+	}
+	return batch
+}
+
+func (s *countingChatSource) LogLines() []models.LogLine {
+	s.logLinesCalls++
+	return append([]models.LogLine{}, s.lines...)
+}
+
+func TestChatSnapshotsReadRetainedLogLinesWithoutSequentialBatching(t *testing.T) {
+	started := time.Date(2026, 7, 21, 10, 0, 0, 0, time.UTC)
+	const lineCount = 1000
+	lines := make([]models.LogLine, lineCount)
+	for i := range lines {
+		lines[i] = models.LogLine{
+			Sequence: models.LogSequence(i + 1),
+			Stream:   models.LogStreamExec,
+			Entry:    0,
+			Text:     fmt.Sprintf("line %d\n", i+1),
+		}
+	}
+	source := &countingChatSource{
+		snapshot: models.PlanSessionStatus{
+			ExecStartedAt: started,
+			ExecPhase:     models.ExecPhaseRunning,
+			ExecLog:       []models.LogEntry{{At: started, Message: "running tests"}},
+		},
+		lines: lines,
+	}
+	service := services.NewChatService(source, serverClock{t: started})
+
+	response := service.Answer(models.ChatRequest{Type: models.ChatRequestMessage, Text: "recent logs"})
+
+	if source.logsSince != 0 {
+		t.Fatalf("chat walked LogsSince %d times, want retained lines read in one pass", source.logsSince)
+	}
+	if source.logLinesCalls != 1 {
+		t.Fatalf("LogLines calls = %d, want exactly 1", source.logLinesCalls)
+	}
+	if response.Type != models.ChatResponseReply || !strings.Contains(response.Text, "line 1000") {
+		t.Fatalf("log reply = %q, want the latest buffered output", response.Text)
 	}
 }
 
