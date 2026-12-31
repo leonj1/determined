@@ -27,6 +27,7 @@ func TestSelectedToolRunsTheRightCommand(t *testing.T) {
 		{"droid", `droid exec "do the work" --auto high --output-format json`},
 		{"pi", `pi -p "do the work"`},
 		{"claude", `claude -p "do the work" --permission-mode acceptEdits --output-format stream-json --verbose`},
+		{"grok", `grok -p "do the work" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json`},
 	}
 	for _, c := range cases {
 		tool, err := models.SelectTool(models.ToolName(c.tool), models.ToolOptions{})
@@ -42,17 +43,19 @@ func TestSelectedToolRunsTheRightCommand(t *testing.T) {
 	}
 }
 
-func TestSelectedDroidAndClaudeCanOverrideTheModel(t *testing.T) {
+func TestSelectedDroidClaudeAndGrokCanOverrideTheModel(t *testing.T) {
 	cases := []struct {
 		tool string
 		want string
 	}{
 		{"droid", `droid exec "do the work" --auto high --output-format json --model claude-opus-4-7`},
 		{"claude", `claude -p "do the work" --permission-mode acceptEdits --output-format stream-json --verbose --model opus`},
+		{"grok", `grok -p "do the work" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json --model grok-4.7`},
 	}
 	modelsByTool := map[string]models.ModelID{
 		"droid":  "claude-opus-4-7",
 		"claude": "opus",
+		"grok":   "grok-4.7",
 	}
 	for _, c := range cases {
 		tool, err := models.SelectTool(
@@ -82,6 +85,17 @@ func TestPiRejectsModelOverride(t *testing.T) {
 	}
 }
 
+func TestGrokKeepsThePromptAtArgsIndexOne(t *testing.T) {
+	tool, err := models.SelectTool("grok", models.ToolOptions{})
+	if err != nil {
+		t.Fatalf("select grok: %v", err)
+	}
+	inv := tool.Invocation("do the work")
+	if len(inv.Args) < 2 || inv.Args[0] != "-p" || inv.Args[1] != "do the work" {
+		t.Fatalf("grok invocation = %+v, want -p and the prompt at Args[1]", inv)
+	}
+}
+
 func TestToolIdentityCarriesNameAndModel(t *testing.T) {
 	cases := []struct {
 		tool  models.ToolName
@@ -92,6 +106,8 @@ func TestToolIdentityCarriesNameAndModel(t *testing.T) {
 		{"claude", "opus", models.ToolIdentity{Name: models.ToolNameClaude, Model: "opus"}},
 		{"claude", "", models.ToolIdentity{Name: models.ToolNameClaude}},
 		{"pi", "", models.ToolIdentity{Name: models.ToolNamePi}},
+		{"grok", "grok-4.7", models.ToolIdentity{Name: models.ToolNameGrok, Model: "grok-4.7"}},
+		{"grok", "", models.ToolIdentity{Name: models.ToolNameGrok}},
 	}
 	for _, c := range cases {
 		tool, err := models.SelectTool(c.tool, models.ToolOptions{Model: c.model})

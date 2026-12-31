@@ -38,9 +38,9 @@ func main() {
 	budget := registerBudgetFlags(flag.CommandLine)
 	initialize := registerInitFlag(flag.CommandLine)
 	logDir := flag.String("log-dir", "logs", "directory for per-iteration log files")
-	tool := flag.String("tool", "droid", "AI coding CLI to run (droid|pi|claude)")
-	planTool := flag.String("plan-tool", "", "AI CLI for milestone planning gates (droid|pi|claude; defaults to -tool)")
-	model := flag.String("model", "", "model ID or alias to pass to droid or claude")
+	tool := flag.String("tool", "droid", "AI coding CLI to run (droid|pi|claude|grok)")
+	planTool := flag.String("plan-tool", "", "AI CLI for milestone planning gates (droid|pi|claude|grok; defaults to -tool)")
+	model := flag.String("model", "", "model ID or alias to pass to droid, claude, or grok")
 	execModel := flag.String("exec-model", "", "model ID or alias used only for execution steps; falls back to -model when empty")
 	plan := flag.String("plan", "", "describe a goal to plan interactively, producing PLAN.md and STEPS.md")
 	exec := flag.Bool("exec", false, "run the execute loop against PLAN.md / STEPS.md; add -interactive for a live status page and failed-run retries")
@@ -418,7 +418,7 @@ func validateMilestoneFlags(enabled, executing, planning bool, planTool string, 
 	if retries < 0 {
 		return fmt.Errorf("-max-intent-retries must be >= 0")
 	}
-	if planTool != "" && planTool != "droid" && planTool != "pi" && planTool != "claude" {
+	if planTool != "" && planTool != "droid" && planTool != "pi" && planTool != "claude" && planTool != "grok" {
 		return fmt.Errorf("unknown tool %q", planTool)
 	}
 	return nil

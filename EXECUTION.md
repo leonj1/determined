@@ -18,7 +18,7 @@ Use `--exec-model <model>` to select a model only for execute-loop
 invocations. Planning, plan review, criteria capture, and the interactive plan
 session continue to use `--model`; when `--exec-model` is omitted, execution
 also uses `--model` or the selected CLI's default. The execution model is
-supported by `droid` and `claude`, rejected with `pi`, and must accompany a
+supported by `droid`, `claude`, and `grok`, rejected with `pi`, and must accompany a
 command that has an execution phase.
 
 ## Live status and agent chat

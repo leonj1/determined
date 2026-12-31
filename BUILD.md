@@ -5,8 +5,10 @@ go build -o determined ./cmd/determined
 ./determined -exec                 # droid in a directory containing PLAN.md / STEPS.md
 ./determined -exec --tool pi       # use the pi CLI instead
 ./determined -exec --tool claude   # use the claude CLI instead
+./determined -exec --tool grok     # use the Grok Build CLI instead
 ./determined -exec --model claude-opus-4-7   # use a specific droid model
 ./determined -exec --tool claude --model opus # use a specific claude model alias
+./determined -exec --tool grok --model grok-4.7 # use a specific grok model
 ./determined -exec -t 2h           # raise the time budget
 ./determined -exec --max-duration 0 # no time budget (stall/failure caps still apply)
 ./determined --version             # print the semantic version and exit
