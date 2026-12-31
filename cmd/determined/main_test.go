@@ -368,6 +368,26 @@ func TestExecutionFallsBackToPlanningTool(t *testing.T) {
 	}
 }
 
+func TestMilestonePlanToolAcceptsGrok(t *testing.T) {
+	if err := validateMilestoneFlags(true, true, false, "grok", 3, 2); err != nil {
+		t.Fatalf("plan-tool grok should be accepted: %v", err)
+	}
+}
+
+func TestUserCanSelectExecutionModelForGrok(t *testing.T) {
+	planning, err := models.SelectTool("grok", models.ToolOptions{Model: "grok-4.7"})
+	if err != nil {
+		t.Fatalf("select grok: %v", err)
+	}
+	execution, err := selectExecTool("grok", "grok-4.7-fast", planning)
+	if err != nil {
+		t.Fatalf("select grok execution model: %v", err)
+	}
+	if execution.Identity().Model != "grok-4.7-fast" {
+		t.Fatalf("execution model = %q, want grok-4.7-fast", execution.Identity().Model)
+	}
+}
+
 func TestUserCannotSelectExecutionModelForPi(t *testing.T) {
 	planning, err := models.SelectTool("pi", models.ToolOptions{})
 	if err != nil {

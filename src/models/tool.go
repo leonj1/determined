@@ -9,6 +9,7 @@ const (
 	ToolNameDroid  ToolName = "droid"
 	ToolNamePi     ToolName = "pi"
 	ToolNameClaude ToolName = "claude"
+	ToolNameGrok   ToolName = "grok"
 )
 
 // ModelID is an optional model identifier or alias passed to CLIs that support
@@ -100,6 +101,33 @@ func (t ClaudeTool) Invocation(prompt string) Invocation {
 	return Invocation{Binary: "claude", Args: withModel(args, t.Model)}
 }
 
+// GrokTool runs the Grok Build CLI in headless mode so each determined
+// iteration is one independent prompt, matching claude and pi:
+// `grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json`.
+// --always-approve is required because unattended runs cannot answer permission
+// prompts. --no-auto-update skips background update checks in automation.
+// The prompt stays at Args[1] so constrainedInvocation can append instructions.
+type GrokTool struct {
+	Model ModelID
+}
+
+func (GrokTool) Name() string { return "grok" }
+
+func (t GrokTool) Identity() ToolIdentity {
+	return ToolIdentity{Name: ToolNameGrok, Model: t.Model}
+}
+
+func (t GrokTool) Invocation(prompt string) Invocation {
+	args := []string{
+		"-p", prompt,
+		"--always-approve",
+		"--no-auto-update",
+		"--no-alt-screen",
+		"--output-format", "streaming-json",
+	}
+	return Invocation{Binary: "grok", Args: withModel(args, t.Model)}
+}
+
 // SelectTool returns the Tool named by name.
 func SelectTool(name ToolName, options ToolOptions) (Tool, error) {
 	switch name {
@@ -107,13 +135,15 @@ func SelectTool(name ToolName, options ToolOptions) (Tool, error) {
 		return DroidTool{Model: options.Model}, nil
 	case ToolNamePi:
 		if !options.Model.Empty() {
-			return nil, fmt.Errorf("--model is only supported with droid or claude (selected pi)")
+			return nil, fmt.Errorf("--model is only supported with droid, claude, or grok (selected pi)")
 		}
 		return PiTool{}, nil
 	case ToolNameClaude:
 		return ClaudeTool{Model: options.Model}, nil
+	case ToolNameGrok:
+		return GrokTool{Model: options.Model}, nil
 	default:
-		return nil, fmt.Errorf("unknown tool %q (want droid, pi, or claude)", name)
+		return nil, fmt.Errorf("unknown tool %q (want droid, pi, claude, or grok)", name)
 	}
 }
 

@@ -1089,7 +1089,7 @@ func parseAlignChoice(answer string) (alignGateChoice, bool) {
 
 // constrainedInvocation returns a copy of inv with instruction appended to its
 // prompt. Every supported tool places the prompt at Args[1] (droid: "exec"
-// <prompt>, pi and claude: "-p" <prompt>).
+// <prompt>, pi, claude, and grok: "-p" <prompt>).
 func constrainedInvocation(inv models.Invocation, instruction string) models.Invocation {
 	args := append([]string(nil), inv.Args...)
 	if len(args) > 1 {

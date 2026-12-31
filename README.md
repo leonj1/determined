@@ -5,7 +5,7 @@ Milestone mode (`-plan ... -milestones`, then `-exec -milestones`) divides large
 **Run an AI coding CLI in a loop until the plan is actually done — verified, not taken on its word.**
 
 You give `determined` a plan (`PLAN.md` + a `STEPS.md` checkbox list). Each
-iteration it invokes your AI tool of choice (`droid`, `claude`, or `pi`) with
+iteration it invokes your AI tool of choice (`droid`, `claude`, `pi`, or `grok`) with
 exactly the next unchecked step and its acceptance criterion. When the tool
 checks a step off, an independent reviewer invocation verifies the criterion
 actually holds — unchecking it and recording why in `FIXES.md` when it
@@ -289,19 +289,25 @@ command form with the prompt built for that iteration:
 | `droid` (default) | `droid exec "<prompt>" --auto high [--model <model>]`                  |
 | `pi`              | `pi -p "<prompt>"`                                                     |
 | `claude`          | `claude -p "<prompt>" --permission-mode acceptEdits [--model <model>]` |
+| `grok`            | `grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json [--model <model>]` |
 
 `--model` is optional and applies to planning, plan review, criteria capture,
 and interactive planning as well as execution. Set `--exec-model` to use a
 different model only for execution steps; when omitted, execution falls back
 to `--model` or the CLI's default. Both flags support `droid` (Factory model
-ID, e.g. `claude-opus-4-7`) and `claude` (alias like `opus` or a full model
-name). Using either model flag with `--tool pi` exits as a usage error, and
-`--exec-model` is rejected when the requested command has no execution phase.
+ID, e.g. `claude-opus-4-7`), `claude` (alias like `opus` or a full model
+name), and `grok` (a Grok Build model id). Using either model flag with
+`--tool pi` exits as a usage error, and `--exec-model` is rejected when the
+requested command has no execution phase.
 
-Both `droid --auto high` and `claude --permission-mode acceptEdits` exist for
-the same reason: the loop is unattended, so a permission prompt would stall
-iteration 1. `acceptEdits` auto-approves file edits only — not arbitrary shell
-commands (that would be `bypassPermissions`, which we deliberately avoid).
+`droid --auto high`, `claude --permission-mode acceptEdits`, and
+`grok --always-approve` exist for the same reason: the loop is unattended, so
+a permission prompt would stall iteration 1. `acceptEdits` auto-approves file
+edits only — not arbitrary shell commands (that would be `bypassPermissions`,
+which we deliberately avoid). Grok's `--always-approve` auto-approves tool
+executions, including shell commands, because that is the CLI's unattended
+flag. `--no-auto-update` skips Grok's background update checks so they cannot
+stall a scripted run. Authenticate Grok with `grok login` or `XAI_API_KEY`.
 Either way, run `determined` in a directory you are prepared to have edited —
 ideally a clean git checkout, so every change is reviewable and revertible.
 
@@ -309,8 +315,8 @@ ideally a clean git checkout, so every change is reviewable and revertible.
 
 | Flag             | Default  | Purpose                                                        |
 |------------------|----------|----------------------------------------------------------------|
-| `--tool`         | `droid`  | AI coding CLI to run (`droid`/`pi`/`claude`).                   |
-| `--model`        | —        | Optional model ID or alias for `droid` or `claude`; rejected with `pi`. |
+| `--tool`         | `droid`  | AI coding CLI to run (`droid`/`pi`/`claude`/`grok`).             |
+| `--model`        | —        | Optional model ID or alias for `droid`, `claude`, or `grok`; rejected with `pi`. |
 | `--exec-model`   | —        | Optional model ID or alias used only for execution steps; falls back to `--model` when empty, is rejected with `pi`, and requires an execution phase. |
 | `--plan`         | —        | Goal text or a file path to plan interactively; produces `PLAN.md` + `STEPS.md`. Add `-exec` to continue into execution once the plan is ready. |
 | `--exec`         | `false`  | Run the execute loop against `PLAN.md` + `STEPS.md`. Add `--interactive` to seed the live page from existing planning documents, stream execution, and annotate then retry a failed run. With `--plan`, execution follows successful planning only after an affirmative answer to `Plan approved — begin execution? [y/N]`; incompatible with `--review-plan`. Without an operation flag, execution is the default. |
@@ -388,7 +394,7 @@ src/services/     Orchestrator (execute) + PlanOrchestrator (plan) + the I/O int
 src/clients/      real I/O implementations (exec, filesystem, prompter, clock, log files)
 ```
 
-Each tool (`droid`/`pi`/`claude`) is a `models.Tool` that builds its own
+Each tool (`droid`/`pi`/`claude`/`grok`) is a `models.Tool` that builds its own
 command from the prompt, so the orchestrator stays tool-agnostic. I/O sits
 behind interfaces with hand-written Fakes (no mocking frameworks), so the loop
 logic is tested entirely without touching a real CLI or disk.
