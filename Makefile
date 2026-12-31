@@ -14,7 +14,7 @@ BUILD_ARGS := --build-arg VERSION=$(VERSION) \
 	--build-arg TARGETOS=$(TARGETOS) \
 	--build-arg TARGETARCH=$(TARGETARCH)
 
-.PHONY: build clean test hooks
+.PHONY: build clean test hooks start stop restart
 
 # Build the project inside Docker using Dockerfile.build and extract the
 # compiled binary to ./$(BIN_DIR)/$(BINARY).
@@ -31,3 +31,21 @@ hooks:
 
 clean:
 	rm -rf $(BIN_DIR)
+
+# Run the execute loop with the built binary against the plan in the current
+# directory. Build it first with `make build`.
+start:
+	$(BIN_DIR)/$(BINARY) -exec
+
+# Interrupt the running execute session recorded in ~/.determined/session.json.
+# determined handles SIGINT between iterations; the process-name check ignores
+# a stale record whose PID has been recycled by an unrelated process.
+stop:
+	@pid=$$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$$HOME/.determined/session.json" 2>/dev/null); \
+	if [ -n "$$pid" ]; then \
+		case "$$(ps -p "$$pid" -o comm= 2>/dev/null)" in \
+			*determined*) kill -INT "$$pid" ;; \
+		esac; \
+	fi
+
+restart: stop start

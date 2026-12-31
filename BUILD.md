@@ -48,3 +48,14 @@ make test    # Go + Node.js suite inside Docker
 ```bash
 make hooks   # install the pre-commit hook (runs make test)
 ```
+
+## Lifecycle targets
+
+`make build` writes `bin/determined`. The lifecycle targets drive that binary
+in the current directory:
+
+```bash
+make start    # run the execute loop (bin/determined -exec)
+make stop     # interrupt the running session recorded in ~/.determined/session.json
+make restart  # stop the running session, then start again
+```
