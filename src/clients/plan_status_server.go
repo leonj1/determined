@@ -37,6 +37,12 @@ const (
 	// statusSessionTokenPlaceholder is replaced with the live token when the
 	// embedded page is served.
 	statusSessionTokenPlaceholder = "{{SESSION_TOKEN}}"
+	// statusPageContentSecurityPolicy limits the page to same-origin resources
+	// while permitting the inline style and script it ships with, and retains
+	// the clickjacking defense.
+	statusPageContentSecurityPolicy = "default-src 'self'; " +
+		"style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; " +
+		"connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
 )
 
 //go:embed plan_status_page.html
@@ -356,7 +362,7 @@ func (s *PlanStatusServer) servePage(w http.ResponseWriter, r *http.Request) {
 	// The status page is never legitimately framed; forbid embedding so a
 	// hostile site cannot clickjack the token-bearing Implement button.
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", statusPageContentSecurityPolicy)
 	page := bytes.ReplaceAll(planStatusPage, []byte(statusSessionTokenPlaceholder), []byte(s.token))
 	w.Write(page) //nolint:errcheck // best-effort page write
 }

@@ -23,7 +23,7 @@ func TestServedPageForbidsFraming(t *testing.T) {
 	if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
 		t.Fatalf("X-Frame-Options = %q, want %q", got, "DENY")
 	}
-	if got := resp.Header.Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
-		t.Fatalf("Content-Security-Policy = %q, want %q", got, "frame-ancestors 'none'")
+	if got := resp.Header.Get("Content-Security-Policy"); !statusPageHasCSPDirective(got, "frame-ancestors 'none'") {
+		t.Fatalf("Content-Security-Policy = %q, want frame-ancestors 'none'", got)
 	}
 }
