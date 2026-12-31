@@ -2517,10 +2517,24 @@
       fmtTime(status.startedAt) + " · " + fmtDuration(status.startedAt, status.endedAt);
   }
 
+  // The server sends a full snapshot first and incremental deltas afterwards.
+  // A delta carries only the top-level fields that changed, so merging it onto
+  // the previous snapshot keeps the page current without re-sending the whole
+  // session state on every mutation.
+  let latestStatus = null;
+  function mergeStatusEvent(payload) {
+    if (payload && payload.changes) {
+      latestStatus = Object.assign({}, latestStatus || {}, payload.changes);
+    } else {
+      latestStatus = payload;
+    }
+    return latestStatus;
+  }
+
   const events = new EventSource("/events");
   events.onmessage = (event) => {
     el("disconnected").classList.remove("on");
-    render(JSON.parse(event.data));
+    render(mergeStatusEvent(JSON.parse(event.data)));
     requestLogFetch();
   };
   events.addEventListener("logs", requestLogFetch);

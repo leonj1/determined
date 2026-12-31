@@ -307,12 +307,18 @@ func (s PlanSessionStatus) WithoutLogBodies() PlanSessionStatus {
 }
 
 func logHeaders(entries []LogEntry) []LogEntry {
-	headers := make([]LogEntry, len(entries))
-	for i, entry := range entries {
-		entry.Body = ""
-		headers[i] = entry
+	for _, entry := range entries {
+		if entry.Body == "" {
+			continue
+		}
+		headers := make([]LogEntry, len(entries))
+		for i, entry := range entries {
+			entry.Body = ""
+			headers[i] = entry
+		}
+		return headers
 	}
-	return headers
+	return entries
 }
 
 // WithStep returns a copy of the status with one more step appended.

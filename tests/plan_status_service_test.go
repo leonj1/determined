@@ -97,6 +97,35 @@ func TestPlanStatusServiceBroadcastsUpdatesToSubscribers(t *testing.T) {
 	}
 }
 
+func TestPlanStatusServiceChangeSignalCoalescesUpdates(t *testing.T) {
+	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
+	changes, cancel := service.SubscribeChanges()
+	defer cancel()
+
+	select {
+	case <-changes:
+	default:
+		t.Fatal("new subscriber received no priming signal")
+	}
+
+	service.AddStep("first")
+	service.AddStep("second")
+
+	select {
+	case <-changes:
+	case <-time.After(time.Second):
+		t.Fatal("no change signal after status updates")
+	}
+	select {
+	case <-changes:
+		t.Fatal("burst produced more than one pending signal")
+	default:
+	}
+	if steps := service.Snapshot().Steps; len(steps) != 2 {
+		t.Fatalf("snapshot steps = %+v, want both updates", steps)
+	}
+}
+
 func TestPlanStatusServiceBroadcastsTests(t *testing.T) {
 	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
 	snapshots, cancel := service.Subscribe()
