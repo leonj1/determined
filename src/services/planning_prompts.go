@@ -39,7 +39,8 @@ const demoProtocol = "Read GOAL.md, PLAN.md, and STEPS.md after planning is comp
 	"Decide whether the task includes a trivial UI change that can be usefully demonstrated as one small, " +
 	"self-contained HTML document. A trivial demo requires no backend, build step, package installation, " +
 	"external assets, or external network access. If and only if those conditions hold, write DEMO.html with " +
-	"the proposed UI demonstration, using only inline HTML, CSS, and optional JavaScript. Make the demo focused " +
+	"the proposed UI demonstration, using only inline HTML and CSS. The demo preview renders in a script-disabled " +
+	"sandbox, so do not include JavaScript. Make the demo focused " +
 	"on the planned UI behavior and clearly label it as a demo. If the task has no UI change, the change is not " +
 	"trivial, or a useful self-contained demo is not possible, do not create DEMO.html. Do not modify GOAL.md, " +
 	"PLAN.md, STEPS.md, TESTS.md, or any implementation file, and do not create STOP.md."
