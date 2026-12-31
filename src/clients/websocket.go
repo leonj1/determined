@@ -113,6 +113,24 @@ func validateUpgrade(request *http.Request) error {
 	if err != nil || len(decoded) != 16 {
 		return fmt.Errorf("invalid websocket key")
 	}
+	return validateOrigin(request.Header.Get("Origin"))
+}
+
+// validateOrigin rejects browser upgrades whose Origin is not a loopback page.
+// Browsers always stamp the true page origin, so refusing foreign origins
+// blocks cross-origin WebSocket use; non-browser clients such as the CLI chat
+// dialer send no Origin and remain admitted.
+func validateOrigin(origin string) error {
+	if origin == "" {
+		return nil
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("invalid websocket origin")
+	}
+	if !loopbackName(parsed.Hostname()) {
+		return fmt.Errorf("origin not allowed: %s", origin)
+	}
 	return nil
 }
 
