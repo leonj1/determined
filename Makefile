@@ -17,8 +17,10 @@ BUILD_ARGS := --build-arg VERSION=$(VERSION) \
 .PHONY: build clean test hooks
 
 # Build the project inside Docker using Dockerfile.build and extract the
-# compiled binary to ./$(BIN_DIR)/$(BINARY).
-build:
+# compiled binary to ./$(BIN_DIR)/$(BINARY). The build depends on the test
+# target: CI releases run `make build`, so a tree that fails its own test
+# suite cannot produce or publish a binary.
+build: test
 	docker build -f $(DOCKERFILE) --target bin \
 		$(BUILD_ARGS) \
 		--output type=local,dest=$(BIN_DIR) .
