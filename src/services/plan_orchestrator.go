@@ -411,6 +411,10 @@ func assumptionsConfirmed(answer string) bool {
 // until it passes or the budget runs out. Hitting the pass cap with findings
 // remaining gates on an explicit user choice instead of silently accepting.
 func (o *PlanOrchestrator) refine(ctx context.Context, deadline time.Time) models.Outcome {
+	// The assessment file is a transient working file: clear it on every exit
+	// path, including an interrupted or failed assessor that left partial
+	// findings behind, so a later run never mistakes it for a live report.
+	defer o.files.Remove(o.cfg.AssessmentFile)
 	o.reportPlan()
 	maxPasses := 1
 	if plan, err := o.files.Read(o.cfg.PlanFile); err == nil {
