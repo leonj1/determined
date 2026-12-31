@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -29,6 +30,14 @@ const (
 	statusServerIdleTimeout                           = 60 * time.Second
 	statusLogBatchSize            models.LogBatchSize = 200
 	statusLogBackBatchSize        models.LogBatchSize = 10
+	// Rate limiting keeps a single peer from exhausting goroutines, SQLite
+	// queries, or mutation handling with a flood of requests.
+	statusServerMaxStreamsPerIP         = 5
+	statusServerMaxRequestBody          = 1 << 20
+	statusServerMutationBurst           = 10
+	statusServerMutationRatePerSecond   = 10
+	statusServerLogRequestBurst         = 20
+	statusServerLogRequestRatePerSecond = 10
 	// StatusSessionTokenHeader carries the per-session credential on
 	// state-changing requests. The served page reads the token from its
 	// session-token meta tag and sends it here; cross-site pages cannot read
@@ -44,6 +53,60 @@ var planStatusPage []byte
 
 //go:embed assets/diff2html.min.css assets/diff2html.min.js assets/marked.min.js
 var planStatusAssets embed.FS
+
+type statusTokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// statusIPRateLimiter is a small per-peer token bucket. Refilling uses the
+// server's clock so tests with a fixed clock observe deterministic limits.
+type statusIPRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*statusTokenBucket
+	burst   float64
+	rate    float64
+}
+
+func newStatusIPRateLimiter(burst, rate float64) *statusIPRateLimiter {
+	return &statusIPRateLimiter{
+		buckets: make(map[string]*statusTokenBucket),
+		burst:   burst,
+		rate:    rate,
+	}
+}
+
+func (l *statusIPRateLimiter) allow(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = make(map[string]*statusTokenBucket)
+	}
+	bucket, ok := l.buckets[ip]
+	if !ok {
+		if len(l.buckets) >= 1024 {
+			for existing, candidate := range l.buckets {
+				if now.Sub(candidate.last) > time.Minute {
+					delete(l.buckets, existing)
+				}
+			}
+		}
+		bucket = &statusTokenBucket{tokens: l.burst, last: now}
+		l.buckets[ip] = bucket
+	}
+	if elapsed := now.Sub(bucket.last); elapsed > 0 {
+		bucket.tokens += elapsed.Seconds() * l.rate
+		if bucket.tokens > l.burst {
+			bucket.tokens = l.burst
+		}
+		bucket.last = now
+	}
+	if bucket.tokens < 1 {
+		return false
+	}
+	bucket.tokens--
+	return true
+}
 
 // PlanStatusSource is the slice of session state the server needs: the current
 // snapshot for late joiners and a subscription for live updates. The real
@@ -126,6 +189,9 @@ type PlanStatusServer struct {
 	host        string
 	token       string
 	connections map[*WebSocketConn]struct{}
+	streams     map[string]int
+	mutations   *statusIPRateLimiter
+	logRequests *statusIPRateLimiter
 	mu          sync.Mutex
 }
 
@@ -136,6 +202,9 @@ func NewPlanStatusServer(source PlanStatusSource, annotations AnnotationSink, im
 		source: source, annotations: annotations, implement: implement, clock: clock,
 		host:        statusServerLoopbackHost,
 		connections: make(map[*WebSocketConn]struct{}),
+		streams:     make(map[string]int),
+		mutations:   newStatusIPRateLimiter(statusServerMutationBurst, statusServerMutationRatePerSecond),
+		logRequests: newStatusIPRateLimiter(statusServerLogRequestBurst, statusServerLogRequestRatePerSecond),
 	}
 }
 
@@ -367,6 +436,11 @@ func (s *PlanStatusServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	release, ok := s.acquireStream(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	// SSE responses intentionally remain open. Each heartbeat proves the
 	// connection is still live, so the general HTTP write timeout does not fit.
 	http.NewResponseController(w).SetWriteDeadline(time.Time{}) //nolint:errcheck
@@ -419,6 +493,9 @@ func (s *PlanStatusServer) subscribeLogOutput() (<-chan struct{}, func()) {
 func (s *PlanStatusServer) serveLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.allowLogRequest(w, r) {
 		return
 	}
 	if s.logs == nil {
@@ -478,9 +555,15 @@ func (s *PlanStatusServer) serveAnnotate(w http.ResponseWriter, r *http.Request)
 	if !s.authorized(w, r) {
 		return
 	}
+	if !s.boundRequestBody(w, r) {
+		return
+	}
+	if !s.allowMutation(w, r) {
+		return
+	}
 	var annotation models.Annotation
 	if err := json.NewDecoder(r.Body).Decode(&annotation); err != nil {
-		http.Error(w, "invalid annotation payload", http.StatusBadRequest)
+		writeStatusJSONDecodeError(w, err, "invalid annotation payload")
 		return
 	}
 	annotation.At = s.clock.Now()
@@ -500,6 +583,12 @@ func (s *PlanStatusServer) serveImplement(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !s.authorized(w, r) {
+		return
+	}
+	if !s.boundRequestBody(w, r) {
+		return
+	}
+	if !s.allowMutation(w, r) {
 		return
 	}
 	s.implement.RequestImplement()
@@ -529,13 +618,19 @@ func (s *PlanStatusServer) serveStallChoice(w http.ResponseWriter, r *http.Reque
 	if !s.authorized(w, r) {
 		return
 	}
+	if !s.boundRequestBody(w, r) {
+		return
+	}
+	if !s.allowMutation(w, r) {
+		return
+	}
 	if s.stallChoice == nil {
 		http.Error(w, "stall choice unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	var guidance models.StallGuidance
 	if err := json.NewDecoder(r.Body).Decode(&guidance); err != nil {
-		http.Error(w, "invalid stall choice payload", http.StatusBadRequest)
+		writeStatusJSONDecodeError(w, err, "invalid stall choice payload")
 		return
 	}
 	if !guidance.Valid() {
@@ -558,13 +653,19 @@ func (s *PlanStatusServer) servePromptResponse(w http.ResponseWriter, r *http.Re
 	if !s.authorized(w, r) {
 		return
 	}
+	if !s.boundRequestBody(w, r) {
+		return
+	}
+	if !s.allowMutation(w, r) {
+		return
+	}
 	if s.prompts == nil {
 		http.Error(w, "prompt responses unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	var response models.PromptResponse
 	if err := json.NewDecoder(r.Body).Decode(&response); err != nil {
-		http.Error(w, "invalid prompt response payload", http.StatusBadRequest)
+		writeStatusJSONDecodeError(w, err, "invalid prompt response payload")
 		return
 	}
 	switch s.prompts.SubmitPromptResponse(response) {
@@ -589,6 +690,12 @@ func (s *PlanStatusServer) serveExplainStart(w http.ResponseWriter, r *http.Requ
 	if !s.authorized(w, r) {
 		return
 	}
+	if !s.boundRequestBody(w, r) {
+		return
+	}
+	if !s.allowMutation(w, r) {
+		return
+	}
 	if s.explain == nil {
 		http.Error(w, "explain unavailable", http.StatusServiceUnavailable)
 		return
@@ -606,6 +713,12 @@ func (s *PlanStatusServer) serveTaskAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !s.authorized(w, r) {
+		return
+	}
+	if !s.boundRequestBody(w, r) {
+		return
+	}
+	if !s.allowMutation(w, r) {
 		return
 	}
 	if s.taskControl == nil {
@@ -628,6 +741,11 @@ func (s *PlanStatusServer) serveChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden: foreign origin", http.StatusForbidden)
 		return
 	}
+	release, ok := s.acquireStream(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	connection, err := UpgradeWebSocket(w, r)
 	if err != nil {
 		return
@@ -738,14 +856,23 @@ func (s *PlanStatusServer) serveChatAsk(w http.ResponseWriter, r *http.Request) 
 	if !s.authorized(w, r) {
 		return
 	}
+	if !s.boundRequestBody(w, r) {
+		return
+	}
+	if !s.allowMutation(w, r) {
+		return
+	}
 	if s.chat == nil {
 		http.Error(w, "chat unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	var request models.ChatRequest
-	reader := http.MaxBytesReader(w, r.Body, webSocketMaxFrame)
-	decoder := json.NewDecoder(reader)
-	if err := decoder.Decode(&request); err != nil || !jsonBodyEnded(decoder) {
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&request); err != nil {
+		writeStatusJSONDecodeError(w, err, "invalid chat payload")
+		return
+	}
+	if !jsonBodyEnded(decoder) {
 		http.Error(w, "invalid chat payload", http.StatusBadRequest)
 		return
 	}
@@ -769,6 +896,95 @@ func (s *PlanStatusServer) forgetConnection(connection *WebSocketConn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.connections, connection)
+}
+
+func statusClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *PlanStatusServer) now() time.Time {
+	if s.clock == nil {
+		return time.Now()
+	}
+	return s.clock.Now()
+}
+
+func (s *PlanStatusServer) acquireStream(w http.ResponseWriter, r *http.Request) (func(), bool) {
+	ip := statusClientIP(r)
+	s.mu.Lock()
+	if s.streams == nil {
+		s.streams = make(map[string]int)
+	}
+	if s.streams[ip] >= statusServerMaxStreamsPerIP {
+		s.mu.Unlock()
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many concurrent streams", http.StatusTooManyRequests)
+		return nil, false
+	}
+	s.streams[ip]++
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.streams[ip]--
+			if s.streams[ip] <= 0 {
+				delete(s.streams, ip)
+			}
+		})
+	}, true
+}
+
+func (s *PlanStatusServer) allowMutation(w http.ResponseWriter, r *http.Request) bool {
+	if s.mutations == nil {
+		return true
+	}
+	if s.mutations.allow(statusClientIP(r), s.now()) {
+		return true
+	}
+	writeStatusRateLimited(w)
+	return false
+}
+
+func (s *PlanStatusServer) allowLogRequest(w http.ResponseWriter, r *http.Request) bool {
+	if s.logRequests == nil {
+		return true
+	}
+	if s.logRequests.allow(statusClientIP(r), s.now()) {
+		return true
+	}
+	writeStatusRateLimited(w)
+	return false
+}
+
+func writeStatusRateLimited(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+}
+
+func (s *PlanStatusServer) boundRequestBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength > statusServerMaxRequestBody {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return false
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, statusServerMaxRequestBody)
+	}
+	return true
+}
+
+func writeStatusJSONDecodeError(w http.ResponseWriter, err error, invalidMessage string) {
+	var maxBytesError *http.MaxBytesError
+	if errors.As(err, &maxBytesError) {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.Error(w, invalidMessage, http.StatusBadRequest)
 }
 
 func writeEvent(w http.ResponseWriter, snapshot models.PlanSessionStatus) error {
