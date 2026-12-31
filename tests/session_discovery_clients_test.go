@@ -44,6 +44,58 @@ func TestFileSessionRecordStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// TestFileSessionRecordStoreSavesOwnerOnlyPermissions guards against writing
+// the session record or its directory in a way other local users can read.
+func TestFileSessionRecordStoreSavesOwnerOnlyPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "session.json")
+	store := clients.NewFileSessionRecordStore(path)
+
+	if err := store.Save(models.SessionRecord{PID: 321, Port: 5150}); err != nil {
+		t.Fatalf("Save() error = %v, want nil", err)
+	}
+
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("Stat(%q) error = %v", filepath.Dir(path), err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Errorf("session directory permissions = %#o, want 0700", got)
+	}
+
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat(%q) error = %v", path, err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Errorf("session record permissions = %#o, want 0600", got)
+	}
+}
+
+// TestFileSessionRecordStoreTightensExistingRecordPermissions proves an
+// already world-readable record is tightened on the next save.
+func TestFileSessionRecordStoreTightensExistingRecordPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+
+	store := clients.NewFileSessionRecordStore(path)
+	if err := store.Save(models.SessionRecord{PID: 321, Port: 5150}); err != nil {
+		t.Fatalf("Save() error = %v, want nil", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat(%q) error = %v", path, err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("session record permissions after Save = %#o, want 0600", got)
+	}
+}
+
 // TestSignalProcessProbeDetectsLiveAndDeadProcesses proves the probe confirms
 // this very process and rejects an unusable PID.
 func TestSignalProcessProbeDetectsLiveAndDeadProcesses(t *testing.T) {
