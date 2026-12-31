@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -101,5 +102,35 @@ func TestSQLiteLogStoreRecordIsAtomicAcrossBatches(t *testing.T) {
 	}
 	if len(batch.Lines) != 3 || batch.Latest != 3 {
 		t.Fatalf("batch = %+v, want only the first intact batch persisted", batch)
+	}
+}
+
+func TestSQLiteLogStoreKeepsDatabaseAndSidecarsOwnerOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs.db")
+	// Seed the database with permissive permissions so the assertion does not
+	// depend on the test process's umask or on how the driver creates files.
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatalf("seed database: %v", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("seed database permissions: %v", err)
+	}
+	store, err := clients.NewSQLiteLogStore(path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { store.Close() }) //nolint:errcheck
+	if err := store.Record(recordedLines(1, 1)); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatalf("stat %q: %v", name, err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("%q permissions = %04o, want 0600", name, got)
+		}
 	}
 }

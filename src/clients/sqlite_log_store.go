@@ -2,7 +2,9 @@ package clients
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"os"
 
 	"determined/src/models"
 
@@ -18,9 +20,13 @@ type SQLiteLogStore struct {
 }
 
 // NewSQLiteLogStore opens (creating if needed) the database at path and
-// prepares the lines table. The caller owns the file's lifecycle and must call
-// Close when the run ends.
+// prepares the lines table. The file and its WAL sidecars are owner-only so
+// captured tool output stays private to the user running determined. The
+// caller owns the file's lifecycle and must call Close when the run ends.
 func NewSQLiteLogStore(path string) (*SQLiteLogStore, error) {
+	if err := prepareLogHistoryFile(path); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("could not open log history database: %w", err)
@@ -39,7 +45,40 @@ func NewSQLiteLogStore(path string) (*SQLiteLogStore, error) {
 		db.Close() //nolint:errcheck
 		return nil, fmt.Errorf("could not prepare log history schema: %w", err)
 	}
+	if err := restrictLogHistoryPermissions(path); err != nil {
+		db.Close() //nolint:errcheck
+		return nil, err
+	}
 	return &SQLiteLogStore{db: db}, nil
+}
+
+// prepareLogHistoryFile creates the database file if needed and narrows its
+// permissions to the owner before SQLite opens it, leaving no readable window
+// even when the path already existed with permissive bits.
+func prepareLogHistoryFile(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("could not prepare log history database: %w", err)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		file.Close() //nolint:errcheck
+		return fmt.Errorf("could not restrict log history database permissions: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("could not prepare log history database: %w", err)
+	}
+	return nil
+}
+
+// restrictLogHistoryPermissions enforces owner-only permissions on the
+// database and its WAL sidecars after SQLite creates them.
+func restrictLogHistoryPermissions(path string) error {
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(name, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("could not restrict log history database permissions: %w", err)
+		}
+	}
+	return nil
 }
 
 // Record persists one batch of lines atomically.

@@ -674,10 +674,15 @@ func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestr
 }
 
 func startStatusSession(status *services.PlanStatusService, clock services.Clock, statusHost string) (*clients.PlanStatusServer, func(), bool) {
-	historyPath := statusLogHistoryPath()
+	historyPath, err := statusLogHistoryPath()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "determined: %v\n", err)
+		return nil, func() {}, false
+	}
 	history, err := clients.NewSQLiteLogStore(historyPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "determined: %v\n", err)
+		removeStatusLogHistory(historyPath)
 		return nil, func() {}, false
 	}
 	status.WithLogHistory(history)
@@ -712,10 +717,25 @@ func startStatusSession(status *services.PlanStatusService, clock services.Clock
 	return server, cleanup, true
 }
 
-// statusLogHistoryPath names this run's log history database: per-process, in
-// the system temp directory, removed again at session cleanup.
-func statusLogHistoryPath() string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("determined-status-logs-%d.db", os.Getpid()))
+// statusLogHistoryPath creates this run's log history database in the system
+// temp directory with an unpredictable name and owner-only permissions. The
+// caller removes it again at session cleanup.
+func statusLogHistoryPath() (string, error) {
+	file, err := os.CreateTemp("", "determined-status-logs-*.db")
+	if err != nil {
+		return "", fmt.Errorf("could not create log history database: %w", err)
+	}
+	path := file.Name()
+	if err := file.Chmod(0o600); err != nil {
+		file.Close()    //nolint:errcheck // best-effort close after failed chmod
+		os.Remove(path) //nolint:errcheck // best-effort cleanup after failed chmod
+		return "", fmt.Errorf("could not restrict log history database permissions: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(path) //nolint:errcheck // best-effort cleanup after failed close
+		return "", fmt.Errorf("could not create log history database: %w", err)
+	}
+	return path, nil
 }
 
 // removeStatusLogHistory deletes the history database and its WAL sidecars.

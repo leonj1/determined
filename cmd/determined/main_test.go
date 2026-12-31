@@ -813,3 +813,32 @@ func TestCreatePlanConfigCarriesSimplifyInvocation(t *testing.T) {
 		t.Fatalf("create config lacks simplify invocation: %+v", cfg.SimplifyInvocation)
 	}
 }
+
+func TestStatusLogHistoryPathIsUniqueAndOwnerOnly(t *testing.T) {
+	first, err := statusLogHistoryPath()
+	if err != nil {
+		t.Fatalf("create first status log history path: %v", err)
+	}
+	t.Cleanup(func() { removeStatusLogHistory(first) })
+	second, err := statusLogHistoryPath()
+	if err != nil {
+		t.Fatalf("create second status log history path: %v", err)
+	}
+	t.Cleanup(func() { removeStatusLogHistory(second) })
+
+	if first == second {
+		t.Fatalf("status log history paths collided at %q; want an unpredictable name per run", first)
+	}
+	for _, path := range []string{first, second} {
+		if dir := filepath.Dir(path); dir != os.TempDir() {
+			t.Fatalf("status log history path %q is in %q, want the system temp directory %q", path, dir, os.TempDir())
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("status log history file %q was not created: %v", path, err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("status log history file %q permissions = %04o, want 0600", path, got)
+		}
+	}
+}
