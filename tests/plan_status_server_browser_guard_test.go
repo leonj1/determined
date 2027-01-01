@@ -86,6 +86,7 @@ func TestStateChangingPostsRequireSessionToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build tokened implement: %v", err)
 	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(clients.StatusSessionTokenHeader, pageEmbeddedToken(t, server))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

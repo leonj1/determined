@@ -702,7 +702,7 @@
   // state-changing POST must carry it, so a cross-site page — which cannot
   // read this document — cannot forge those requests.
   const sessionToken = document.querySelector('meta[name="session-token"]').content;
-  const sessionHeaders = { "X-Session-Token": sessionToken };
+  const sessionHeaders = { "X-Session-Token": sessionToken, "Content-Type": "application/json" };
   let quizAttempt = { payload: "", questions: [], questionIndex: 0, answers: [], results: false };
   let renderedDemo = null;
   let pendingExplanationHash = window.location.hash;
