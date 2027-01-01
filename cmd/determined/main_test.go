@@ -515,6 +515,111 @@ func TestAutomaticExecutionStartsDismissalWaitAfterExecution(t *testing.T) {
 	runAutoExec(context.Background(), nil, execute, hold)
 }
 
+func TestChainedExecutionConsumesExplanationAndQuizAfterExecutionFinishes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	status := newPlanStatusService(fixedClock{now: time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)},
+		models.GitContext{}, models.ToolIdentity{})
+	status.Start()
+	status.Finish(true)
+
+	if !approveExecution(ctx, &fakePrompter{answer: "yes"}) {
+		t.Fatal("approved chained execution was declined")
+	}
+
+	input, inputWriter := io.Pipe()
+	defer inputWriter.Close()
+	var output bytes.Buffer
+
+	executionFinished := make(chan struct{})
+	explainStarted := make(chan struct{})
+	releaseExplain := make(chan struct{})
+	explainFinished := make(chan struct{})
+	question := models.QuizQuestion{
+		Question:      "What changed?",
+		Choices:       []string{"A", "B", "C", "D"},
+		CorrectIndex:  2,
+		Rationale:     "The explanation names option C.",
+		SourceSection: "Changes",
+	}
+	explain := func(ctx context.Context) {
+		status.StartExplanation()
+		close(explainStarted)
+		select {
+		case <-releaseExplain:
+		case <-ctx.Done():
+			return
+		}
+		status.SetExplanation("## Changes\n\nOption C fixed the failed execution.")
+		status.FinishExplanation(true)
+		status.StartQuiz()
+		status.SetQuiz([]models.QuizQuestion{question})
+		status.FinishQuiz(true)
+		close(explainFinished)
+	}
+	hold := completedStatusPageFeedbackHolder(
+		"http://status.test", &output, input, status.ExplainSignal(), explain)
+	execute := func(_ context.Context, reporter services.ExecStatusReporter) models.Outcome {
+		reporter.StartExecution()
+		reporter.FinishExecution(false)
+		close(executionFinished)
+		return models.OutcomeDroidFailed
+	}
+	outcomes := make(chan models.Outcome, 1)
+	go func() { outcomes <- runAutoExec(ctx, status, execute, hold) }()
+
+	select {
+	case <-executionFinished:
+	case <-time.After(time.Second):
+		t.Fatal("chained execution did not finish")
+	}
+	if phase := status.Snapshot().ExecPhase; phase != models.ExecPhaseFailed {
+		t.Fatalf("execPhase = %q, want failed", phase)
+	}
+
+	status.RequestExplain()
+	if phase := status.Snapshot().ExplainPhase; phase != models.ExplainPhaseRunning {
+		t.Fatalf("explainPhase = %q, want running after the page request", phase)
+	}
+	select {
+	case <-explainStarted:
+	case <-time.After(time.Second):
+		t.Fatal("completed page did not consume the explanation request")
+	}
+	close(releaseExplain)
+	select {
+	case <-explainFinished:
+	case <-time.After(time.Second):
+		t.Fatal("explanation generation did not finish")
+	}
+
+	snapshot := status.Snapshot()
+	if snapshot.ExplainPhase != models.ExplainPhaseSucceeded {
+		t.Fatalf("explainPhase = %q, want succeeded", snapshot.ExplainPhase)
+	}
+	if !strings.Contains(snapshot.Explanation, "Option C fixed") {
+		t.Fatalf("explanation = %q, want the generated walkthrough", snapshot.Explanation)
+	}
+	if snapshot.QuizPhase != models.QuizPhaseSucceeded {
+		t.Fatalf("quizPhase = %q, want succeeded", snapshot.QuizPhase)
+	}
+	if len(snapshot.Quiz) != 1 || snapshot.Quiz[0] != question {
+		t.Fatalf("quiz = %+v, want the generated question", snapshot.Quiz)
+	}
+
+	if _, err := inputWriter.Write([]byte("\n")); err != nil {
+		t.Fatalf("dismiss completed page: %v", err)
+	}
+	select {
+	case outcome := <-outcomes:
+		if outcome != models.OutcomeDroidFailed {
+			t.Fatalf("outcome = %v, want %v", outcome, models.OutcomeDroidFailed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("completed page did not dismiss on Enter")
+	}
+}
+
 func TestCompletedExecutionPagePromptsForDismissal(t *testing.T) {
 	var output bytes.Buffer
 	hold := completedStatusPageHolder("http://status.test", &output, bytes.NewReader(nil))
