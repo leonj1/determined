@@ -48,6 +48,12 @@ type PlanStatusService struct {
 
 	nextPromptID   models.PromptID
 	promptResponse chan models.PromptResponse
+
+	// pendingAnnotations holds the page's queued feedback. status's
+	// PendingAnnotations publishes the unconsumed tail for snapshots; keeping
+	// the queue behind a head index makes draining cost O(1) per take instead
+	// of reallocating and copying the remaining slice.
+	pendingAnnotations annotationQueue
 }
 
 // NewPlanStatusService wires a PlanStatusService with the session's git
@@ -264,11 +270,56 @@ func (s *PlanStatusService) Finish(succeeded bool) {
 	})
 }
 
+// annotationQueue is the pending annotation FIFO. Popping advances a head
+// index instead of re-slicing from the front, so draining N annotations is
+// O(N) total rather than copying the remaining slice on every take. Once the
+// consumed prefix grows past a threshold a pop compacts it, bounding the
+// retained backing array while keeping compaction amortized.
+type annotationQueue struct {
+	items []models.Annotation
+	head  int
+}
+
+// annotationCompactionThreshold is the consumed-prefix length past which a pop
+// compacts the queue.
+const annotationCompactionThreshold = 64
+
+func (q *annotationQueue) push(a models.Annotation) {
+	q.items = append(q.items, a)
+}
+
+func (q *annotationQueue) pop() (models.Annotation, bool) {
+	if q.head >= len(q.items) {
+		return models.Annotation{}, false
+	}
+	item := q.items[q.head]
+	q.head++
+	if q.head > annotationCompactionThreshold && q.head > len(q.items)/2 {
+		q.items = append([]models.Annotation{}, q.items[q.head:]...)
+		q.head = 0
+	}
+	return item, true
+}
+
+// pending returns the unconsumed tail in arrival order. The slice aliases the
+// queue's backing array: pushes only extend past its length and compaction
+// replaces the array wholesale, so previously published snapshots stay valid.
+func (q *annotationQueue) pending() []models.Annotation {
+	if q.head >= len(q.items) {
+		if q.items == nil {
+			return nil
+		}
+		return []models.Annotation{}
+	}
+	return q.items[q.head:]
+}
+
 // SubmitAnnotation queues user feedback from the status page and signals the
 // annotation channel so a waiting orchestrator can apply it.
 func (s *PlanStatusService) SubmitAnnotation(a models.Annotation) {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
-		st.PendingAnnotations = append(append([]models.Annotation{}, st.PendingAnnotations...), a)
+		s.pendingAnnotations.push(a)
+		st.PendingAnnotations = s.pendingAnnotations.pending()
 		return st
 	})
 	select {
@@ -283,11 +334,11 @@ func (s *PlanStatusService) TakeAnnotation() (models.Annotation, bool) {
 	var taken models.Annotation
 	var ok bool
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
-		if len(st.PendingAnnotations) == 0 {
+		taken, ok = s.pendingAnnotations.pop()
+		if !ok {
 			return st
 		}
-		taken, ok = st.PendingAnnotations[0], true
-		st.PendingAnnotations = append([]models.Annotation{}, st.PendingAnnotations[1:]...)
+		st.PendingAnnotations = s.pendingAnnotations.pending()
 		return st
 	})
 	return taken, ok

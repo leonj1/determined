@@ -3,6 +3,8 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -295,6 +297,44 @@ func TestPlanStatusServiceTakeAnnotationOnEmptyQueueReportsNone(t *testing.T) {
 	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
 	if _, ok := service.TakeAnnotation(); ok {
 		t.Error("take on empty queue reported an annotation")
+	}
+}
+
+// Draining a deep annotation queue must stay linear: advancing a head index
+// avoids reallocating and copying the remaining slice on every take, which
+// was O(n^2) over a full drain. The drain also crosses the compaction
+// threshold to prove order survives compaction.
+func TestPlanStatusServiceAnnotationDrainIsLinearNotQuadratic(t *testing.T) {
+	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
+	const count = 2000
+	for i := 0; i < count; i++ {
+		service.SubmitAnnotation(pageAnnotation(strconv.Itoa(i)))
+	}
+
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := 0; i < count; i++ {
+		taken, ok := service.TakeAnnotation()
+		if !ok {
+			t.Fatalf("take %d reported an empty queue, want annotation %d", i, i)
+		}
+		if want := strconv.Itoa(i); taken.Comment != want {
+			t.Fatalf("take %d = %q, want %q in FIFO order", i, taken.Comment, want)
+		}
+	}
+	if _, ok := service.TakeAnnotation(); ok {
+		t.Error("take after a full drain reported an annotation")
+	}
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+
+	// Copying the remaining slice on every pop allocates ~count^2/2
+	// annotations (about 144 MB for 2000), while the head-indexed queue
+	// allocates only its occasional compactions (well under 1 MB).
+	const budget = 8 << 20
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > budget {
+		t.Errorf("draining %d annotations allocated %d bytes, want <= %d; pop must not copy the remaining queue",
+			count, allocated, budget)
 	}
 }
 
