@@ -132,3 +132,149 @@ func TestInvalidMilestonesDoNotDeleteSteps(t *testing.T) {
 		t.Fatal("invalid milestone validation deleted STEPS.md")
 	}
 }
+
+const milestoneCheckPlan = "## Milestone 1: widget\nGoal: ship widget\nWorking state: widget tests pass\nRisks retired: none\nDepends on: none\n"
+
+const (
+	milestoneCheckOpenSteps    = "- [ ] 1. Make widget tests pass.\n  Done when: go test ./... passes.\n"
+	milestoneCheckCheckedSteps = "- [x] 1. Make widget tests pass.\n  Done when: go test ./... passes.\n"
+)
+
+type milestoneCheckRunner struct {
+	files              *reviewFileStore
+	failCommand        string
+	expectedFailure    string
+	verifierSawFailure bool
+}
+
+func (r *milestoneCheckRunner) Run(_ context.Context, inv models.Invocation, out io.Writer) error {
+	if inv.Binary == "go" {
+		command := strings.Join(inv.Args, " ")
+		if command == "build ./..." && r.failCommand == "build" {
+			_, _ = io.WriteString(out, "./widget.go:1: syntax error\n")
+			return errors.New("exit status 1")
+		}
+		if command == "test ./..." && r.failCommand == "test" {
+			_, _ = io.WriteString(out, "--- FAIL: TestWidget (0.00s)\nFAIL\n")
+			return errors.New("exit status 1")
+		}
+		if command == "test ./..." {
+			_, _ = io.WriteString(out, "ok\tsample\t0.001s\n")
+		}
+		return nil
+	}
+	prompt := strings.Join(inv.Args, "\n")
+	switch {
+	case strings.Contains(prompt, "Elaborate milestone 1"):
+		_ = r.files.Write("STEPS.md", milestoneCheckOpenSteps)
+	case strings.Contains(prompt, "Check that every step traces"):
+		_, _ = io.WriteString(out, "VERDICT: PASS\nRATIONALE: traces to goal.\n")
+	case strings.Contains(prompt, "Work on exactly this step"):
+		_ = r.files.Write("STEPS.md", milestoneCheckCheckedSteps)
+	case strings.Contains(prompt, "Audit whether the implementation genuinely satisfies the plan"):
+		_, _ = io.WriteString(out, "VERDICT: SATISFIED\nRATIONALE: complete.\n")
+	case strings.Contains(prompt, "Update the project's existing documentation"):
+		return nil
+	case strings.Contains(prompt, "Verify milestone 1 working state"):
+		if r.expectedFailure != "" && strings.Contains(prompt, r.expectedFailure) {
+			r.verifierSawFailure = true
+		}
+		_, _ = io.WriteString(out, "VERDICT: PASS\nRATIONALE: verifier ignores failing checks.\n")
+	case strings.Contains(prompt, "Revise MILESTONES.md from milestone"):
+		return nil
+	}
+	return nil
+}
+
+func milestoneCheckConfig() models.Config {
+	return models.Config{
+		Milestones:         true,
+		MilestonesFile:     "MILESTONES.md",
+		MilestoneStateFile: ".determined/milestones.json",
+		DivergenceFile:     "DIVERGENCE.md",
+		StopFile:           "STOP.md",
+		PlanFile:           "PLAN.md",
+		StepsFile:          "STEPS.md",
+		Tool:               models.DroidTool{},
+		MaxPlanRevisions:   1,
+		MaxIntentRetries:   1,
+	}
+}
+
+func newMilestoneCheckOrchestrator(files *reviewFileStore, runner *milestoneCheckRunner, cfg models.Config) *MilestoneOrchestrator {
+	factory := func(inner models.Config) *Orchestrator {
+		return NewOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, inner)
+	}
+	return NewMilestoneOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, cfg, factory, nil)
+}
+
+func milestoneCheckFiles() *reviewFileStore {
+	return &reviewFileStore{data: map[string]string{
+		"MILESTONES.md": milestoneCheckPlan,
+		"PLAN.md":       "# Plan\n",
+		"go.mod":        "module sample\n",
+	}, readError: map[string]error{}}
+}
+
+func TestMilestoneVerificationPassesWhenAutomatedChecksPass(t *testing.T) {
+	files := milestoneCheckFiles()
+	runner := &milestoneCheckRunner{files: files}
+	cfg := milestoneCheckConfig()
+
+	outcome := newMilestoneCheckOrchestrator(files, runner, cfg).Run(context.Background())
+
+	if outcome != models.OutcomeStopped || outcome.ExitCode() != 0 {
+		t.Fatalf("expected a clean completion, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	state, found, err := LoadMilestoneState(files, cfg.MilestoneStateFile)
+	if err != nil || !found {
+		t.Fatalf("load milestone state: found=%v err=%v", found, err)
+	}
+	if !state.Milestones["1"].Verified {
+		t.Fatal("expected milestone 1 verified when automated checks pass")
+	}
+	if !files.Exists("STOP.md") {
+		t.Fatal("expected STOP.md after successful milestone verification")
+	}
+}
+
+func TestFailedAutomatedChecksBlockMilestoneVerificationDespitePassVerdict(t *testing.T) {
+	tests := []struct {
+		name            string
+		failCommand     string
+		expectedFailure string
+	}{
+		{name: "build failure", failCommand: "build", expectedFailure: "syntax error"},
+		{name: "test failure", failCommand: "test", expectedFailure: "--- FAIL"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			files := milestoneCheckFiles()
+			runner := &milestoneCheckRunner{
+				files:           files,
+				failCommand:     test.failCommand,
+				expectedFailure: test.expectedFailure,
+			}
+			cfg := milestoneCheckConfig()
+
+			outcome := newMilestoneCheckOrchestrator(files, runner, cfg).Run(context.Background())
+
+			if outcome == models.OutcomeStopped || outcome.ExitCode() == 0 {
+				t.Fatalf("expected failed automated checks to block successful completion, got %v (exit %d)", outcome, outcome.ExitCode())
+			}
+			state, found, err := LoadMilestoneState(files, cfg.MilestoneStateFile)
+			if err != nil || !found {
+				t.Fatalf("load milestone state: found=%v err=%v", found, err)
+			}
+			if state.Milestones["1"].Verified {
+				t.Fatal("failed automated checks must leave milestone 1 unverified even when the verifier says PASS")
+			}
+			if files.Exists("STOP.md") {
+				t.Fatal("failed automated checks must not write STOP.md")
+			}
+			if !runner.verifierSawFailure {
+				t.Fatalf("expected verifier prompt to carry failed check output containing %q", test.expectedFailure)
+			}
+		})
+	}
+}
