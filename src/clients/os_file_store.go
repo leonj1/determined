@@ -1,6 +1,9 @@
 package clients
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+)
 
 // OsFileStore reads and writes the planning protocol files on the real
 // filesystem.
@@ -24,9 +27,38 @@ func (OsFileStore) Read(path string) (string, error) {
 	return string(b), nil
 }
 
-// Write replaces path with content.
+// Write replaces path with content by writing a sibling temporary file and
+// renaming it once the write succeeds, so failures preserve the old content.
 func (OsFileStore) Write(path, content string) error {
-	return os.WriteFile(path, []byte(content), 0o644)
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := temp.Name()
+	if err := temp.Chmod(0o644); err != nil {
+		temp.Close()
+		os.Remove(name)
+		return err
+	}
+	if _, err := temp.WriteString(content); err != nil {
+		temp.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+// Rename atomically replaces newpath with oldpath.
+func (OsFileStore) Rename(oldpath, newpath string) error {
+	return os.Rename(oldpath, newpath)
 }
 
 // Append adds content to the end of path, creating it if absent.
