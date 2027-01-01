@@ -163,6 +163,33 @@ test("slug output matches the anchor contract", () => {
   assert.equal(browser.run(`slugify("Café behavior")`), "caf-behavior");
 });
 
+test("returning to Tests preserves the selected subtab in the URL", () => {
+  const browser = createPageEnvironment({ pathname: "/goal", hash: "" });
+  const mainTabs = browser.run(`document.querySelectorAll("#tabs button")`);
+  const testTabs = browser.run(`document.querySelectorAll("#tests-tabs button")`);
+  const mainTab = (name) => mainTabs.find((button) => button.dataset.tab === name);
+  const testsTab = (name) => testTabs.find((button) => button.dataset.testsTab === name);
+
+  mainTab("tests").listeners.click();
+  assert.equal(browser.registry.get("panel-tests").classList.contains("active"), true);
+  testsTab("bdd").listeners.click();
+  assert.equal(browser.historyCalls.at(-1), "/tests/bdd");
+  assert.equal(browser.registry.get("tests-bdd").classList.contains("active"), true);
+
+  mainTab("plan").listeners.click();
+  mainTab("tests").listeners.click();
+
+  assert.equal(browser.historyCalls.at(-1), "/tests/bdd");
+  assert.equal(browser.registry.get("panel-tests").classList.contains("active"), true);
+  assert.equal(browser.registry.get("tests-bdd").classList.contains("active"), true);
+  assert.equal(browser.registry.get("tests-journey").classList.contains("active"), false);
+
+  const reopened = createPageEnvironment({ pathname: browser.historyCalls.at(-1), hash: "" });
+  assert.equal(reopened.registry.get("panel-tests").classList.contains("active"), true);
+  assert.equal(reopened.registry.get("tests-bdd").classList.contains("active"), true);
+  assert.equal(reopened.registry.get("tests-journey").classList.contains("active"), false);
+});
+
 test("a pending confirmation renders safe markdown and submits its prompt id", async () => {
   const browser = createPageEnvironment();
   browser.run(`
