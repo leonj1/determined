@@ -99,8 +99,8 @@ type Orchestrator struct {
 	cfg      models.Config
 
 	iteration int
-	// stalled counts consecutive iterations that checked no new step; hitting
-	// cfg.MaxStalledIterations ends the run with OutcomeStalled.
+	// stalled counts consecutive worker iterations that checked no new step;
+	// hitting cfg.MaxStalledIterations ends the run with OutcomeStalled.
 	stalled int
 	// failures counts consecutive failed tool invocations; hitting
 	// cfg.MaxConsecutiveFailures ends the run with OutcomeDroidFailed. Any
@@ -248,7 +248,7 @@ func (o *Orchestrator) loop(ctx context.Context) models.Outcome {
 		}
 		o.checkpointNewSteps(ctx, before)
 		o.reportTaskSteps()
-		if o.stalledOut(CompletedStepCount(before)) {
+		if o.stalledOut(before) {
 			if outcome, stop := o.resolveStall(ctx); stop {
 				return outcome
 			}
@@ -621,18 +621,18 @@ func (o *Orchestrator) parsedSteps() []Step {
 
 // stalledOut updates the consecutive-no-progress counter by comparing the
 // completed-step count against its pre-iteration snapshot, and reports whether
-// the stall cap has been hit. Any newly checked step resets the counter; a
-// step the verifier or audit unchecked again counts as no progress, since
-// both run before this check, so worker/reviewer ping-pong is bounded. A
-// completed run (all boxes checked and the audit's STOP.md present) is never
-// a stall: the approving audit checks no new step, and the next
-// checkCompletion ends the run.
-func (o *Orchestrator) stalledOut(completedBefore int) bool {
-	if o.cfg.MaxStalledIterations <= 0 {
+// the stall cap has been hit. The counter is reserved for worker iterations
+// that begin with unchecked work: completion-phase iterations (docs,
+// specialist reviews, and the whole-plan audit) begin with every step checked
+// and neither advance nor reset it. Any newly checked step resets the counter;
+// a step the verifier or audit unchecked again counts as no progress on the
+// next worker iteration, so worker/reviewer ping-pong is bounded.
+func (o *Orchestrator) stalledOut(before []Step) bool {
+	if o.cfg.MaxStalledIterations <= 0 || AllStepsComplete(before) {
 		return false
 	}
 	steps := o.parsedSteps()
-	if CompletedStepCount(steps) > completedBefore || o.runComplete(steps) {
+	if CompletedStepCount(steps) > CompletedStepCount(before) || o.runComplete(steps) {
 		o.stalled = 0
 		return false
 	}

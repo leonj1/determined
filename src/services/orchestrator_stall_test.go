@@ -166,6 +166,38 @@ func TestStallWithoutResolverStopsImmediately(t *testing.T) {
 	}
 }
 
+func TestPassingWholePlanAuditDoesNotTripOneIterationStallLimit(t *testing.T) {
+	cfg := config(0)
+	cfg.MaxStalledIterations = 1
+	cfg.TieBreaker = false
+	fs := plannedFileStore("- [ ] 1. Finish the work.\n  Done when: work is visible.\n")
+	runner := &fakeRunner{script: func(call int, out io.Writer) error {
+		switch call {
+		case 1: // worker completes the sole step
+			fs.Write("STEPS.md", "- [x] 1. Finish the work.\n  Done when: work is visible.\n")
+		case 2: // whole-plan audit approves without creating STOP.md
+			io.WriteString(out, "VERDICT: SATISFIED\n")
+		}
+		return nil
+	}}
+	o := services.NewOrchestrator(runner, fs, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeStopped || outcome.ExitCode() != 0 {
+		t.Fatalf("expected a passing audit to finish cleanly with a stall limit of 1, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 3 {
+		t.Fatalf("expected work, audit, and docs invocations (3), got %d", runner.calls)
+	}
+	if !strings.Contains(runner.prompt(3), "Update the project's existing documentation") {
+		t.Fatalf("expected a docs update after the passing audit, got:\n%s", runner.prompt(3))
+	}
+	if !fs.Exists("STOP.md") {
+		t.Fatal("expected the docs completion iteration to create STOP.md")
+	}
+}
+
 // --- Tie-breaker tests ---
 
 // tieBreakerConfig returns a config with the AI tie-breaker enabled and no
