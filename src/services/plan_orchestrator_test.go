@@ -1833,3 +1833,38 @@ func TestPlanRefineRelaysAssessorQuestionsInCreateMode(t *testing.T) {
 		t.Fatal("expected QUESTIONS.md cleared before the refine invocation")
 	}
 }
+
+func TestPlanWarnsWhenIterationLogCannotBeFlushed(t *testing.T) {
+	fs := newFakeFileStore()
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 1
+	logs := &fakeLogSink{closeErr: errors.New("disk full")}
+	var terminal strings.Builder
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("PLAN.md", "the plan")
+			fs.Write("STEPS.md", "the steps")
+			fs.Write("TESTS.md", validTestsDoc)
+		case 2:
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, logs, &terminal, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReady {
+		t.Fatalf("expected the plan to finish despite the log close warning, got %v", outcome)
+	}
+	warning := "determined: warning: could not flush iteration log: disk full"
+	if got := strings.Count(terminal.String(), warning); got != len(logs.opened) {
+		t.Fatalf("expected %d flush warnings (one per iteration log), got %d in:\n%s", len(logs.opened), got, terminal.String())
+	}
+	for i, log := range logs.opened {
+		if !log.closed {
+			t.Fatalf("iteration log %d was not closed", i+1)
+		}
+	}
+}

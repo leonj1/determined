@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -411,5 +412,39 @@ func TestTieBreakerOnlySkipsVerificationForTheDeadlockedStep(t *testing.T) {
 	}
 	if !strings.Contains(notes, "Add error handling around the file read.") {
 		t.Fatalf("expected tie-breaker guidance in NOTES.md, got:\n%s", notes)
+	}
+}
+
+func TestTieBreakerLogCloseFailureWarnsOnTerminal(t *testing.T) {
+	cfg := tieBreakerConfig()
+	fs := stepsFileStore()
+	logs := &fakeLogSink{closeErr: errors.New("disk full"), closeErrOn: 3}
+	var terminal strings.Builder
+	runner := &fakeRunner{script: func(call int, out io.Writer) error {
+		switch call {
+		case 3: // tie-breaker invocation
+			io.WriteString(out, tieBreakerAcceptOutput)
+		case 4:
+			fs.Write("STEPS.md", twoStepsFirstChecked)
+		case 5:
+			fs.Write("STEPS.md", twoStepsAllChecked)
+		case 7: // the whole-plan audit approves
+			fs.Write("STOP.md", "audit: plan satisfied")
+		}
+		return nil
+	}}
+	o := services.NewOrchestrator(runner, fs, &fakeClock{now: time.Now()}, logs, &terminal, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeStopped || outcome.ExitCode() != 0 {
+		t.Fatalf("expected the tie-breaker close warning not to abort the run, got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if len(logs.opened) < 3 || !logs.opened[2].closed {
+		t.Fatalf("expected the tie-breaker iteration log to be closed, opened %d", len(logs.opened))
+	}
+	warning := "determined: warning: could not flush iteration log: disk full"
+	if got := strings.Count(terminal.String(), warning); got != 1 {
+		t.Fatalf("expected exactly one warning from the tie-breaker log, got %d in:\n%s", got, terminal.String())
 	}
 }

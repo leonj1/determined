@@ -332,7 +332,7 @@ func (o *Orchestrator) runTieBreaker(ctx context.Context) (models.Outcome, bool)
 	if err != nil {
 		return models.OutcomeDroidFailed, true
 	}
-	defer log.Close()
+	defer closeIterationLog(log, o.terminal)
 
 	var captured strings.Builder
 	out := io.MultiWriter(o.terminal, log, &captured)
@@ -759,7 +759,7 @@ func (o *Orchestrator) invoke(
 	if err != nil {
 		return invocationResult{outcome: models.OutcomeDroidFailed, stop: true}
 	}
-	defer log.Close()
+	defer closeIterationLog(log, o.terminal)
 	var captured strings.Builder
 	out := io.MultiWriter(o.terminal, log, &captured)
 	writeProgress(out, o.clock, progress)
