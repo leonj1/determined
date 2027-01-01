@@ -603,6 +603,36 @@ test("only the current unfinished planning artifact is marked running", () => {
   });
 });
 
+test("a status update preserves an open step annotation draft for an unchanged step", () => {
+  const browser = createPageEnvironment();
+  const renderStatus = (activity) => browser.run(`
+    render({
+      git: {}, tool: {}, phase: "running", goal: "Goal", plan: "Plan", assumptions: "",
+      tests: "", taskSteps: [{ text: "Cover invoices", completed: false }], log: [],
+      steps: ${JSON.stringify(activity)}, pendingAnnotations: [], execLog: [],
+      execPhase: "", explainPhase: "", quizPhase: "", implementOffered: false,
+    })
+  `);
+  const stepElements = () => collectDescendants(browser.registry.get("step-1"));
+  const draftText = "Cover invoices with no line items.";
+
+  renderStatus([{ at: "2026-07-22T10:00:00Z", message: "planning project" }]);
+  const annotate = stepElements()
+    .find((node) => node.tagName === "BUTTON" && node.textContent.includes("Annotate"));
+  annotate.listeners.click();
+  stepElements().find((node) => node.tagName === "TEXTAREA").value = draftText;
+
+  renderStatus([
+    { at: "2026-07-22T10:00:00Z", message: "planning project" },
+    { at: "2026-07-22T10:01:00Z", message: "executing step 1" },
+  ]);
+
+  const form = stepElements().find((node) => node.classList.contains("open"));
+  const textarea = stepElements().find((node) => node.tagName === "TEXTAREA");
+  assert(form, "the annotation form must stay open across an unrelated status update");
+  assert.equal(textarea.value, draftText);
+});
+
 test("activity entries do not repeat the current repository name", () => {
   const browser = createPageEnvironment();
   browser.run(`
