@@ -89,6 +89,47 @@ func TestChatReadsPlanAndExecBodiesFromTheLogBuffer(t *testing.T) {
 	}
 }
 
+// lateOutputChatSource appends fresh output right after the first log batch,
+// modeling output that arrives while a chat snapshot is paging through logs.
+type lateOutputChatSource struct {
+	*services.PlanStatusService
+	calls      int
+	afterFirst func()
+}
+
+func (s *lateOutputChatSource) LogsSince(since models.LogSequence, limit models.LogBatchSize) models.LogBatch {
+	batch := s.PlanStatusService.LogsSince(since, limit)
+	s.calls++
+	if s.calls == 1 && s.afterFirst != nil {
+		s.afterFirst()
+	}
+	return batch
+}
+
+func TestChatSnapshotPaginatesPastOutputAppendedDuringPagination(t *testing.T) {
+	status := services.NewPlanStatusService(
+		serverClock{}, models.GitContext{}, models.ToolIdentity{},
+		services.NewCircularLogBuffer(500))
+	status.BeginExecLogEntry("executing")
+	status.AppendExecLogOutput(strings.Repeat("buffered line\n", 400))
+	source := &lateOutputChatSource{
+		PlanStatusService: status,
+		afterFirst: func() {
+			status.AppendExecLogOutput("late output\n")
+		},
+	}
+	service := services.NewChatService(source, serverClock{})
+
+	response := service.Answer(models.ChatRequest{Type: models.ChatRequestMessage, Text: "recent logs"})
+
+	if !strings.Contains(response.Text, "late output") {
+		t.Fatalf("log reply = %q, want output appended after the first batch", response.Text)
+	}
+	if len(response.Data.Logs) != 1 || !strings.Contains(response.Data.Logs[0].Body, "late output") {
+		t.Fatalf("structured logs = %+v, want reconstructed body with late output", response.Data.Logs)
+	}
+}
+
 func TestChatStatusDistinguishesPlanningAndFailedExecution(t *testing.T) {
 	planning := chatSnapshot()
 	planning.ExecPhase = ""

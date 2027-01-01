@@ -58,14 +58,11 @@ func (s *ChatService) snapshotWithLogBodies() models.PlanSessionStatus {
 
 func (s *ChatService) logLines() []models.LogLine {
 	var lines []models.LogLine
-	var cursor, target models.LogSequence
+	var cursor models.LogSequence
 	for {
 		batch := s.source.LogsSince(cursor, chatLogBatchLimit)
-		if target == 0 {
-			target = batch.Latest
-		}
 		lines = append(lines, batch.Lines...)
-		if batch.Next >= target || batch.Next == cursor {
+		if batch.Next >= batch.Latest || batch.Next == cursor {
 			return lines
 		}
 		cursor = batch.Next
