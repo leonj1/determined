@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"determined/src/models"
 )
@@ -114,7 +115,9 @@ func (e *ExplanationService) invoke(
 		defer statusLog.Flush()
 		out = io.MultiWriter(out, statusLog)
 	}
-	err = e.runner.Run(ctx, e.tool.Invocation(prompt), out)
+	runCtx, cancel := e.invocationContext(ctx)
+	defer cancel()
+	err = e.runner.Run(runCtx, e.tool.Invocation(prompt), out)
 	if e.status != nil && entry >= 0 {
 		if err != nil {
 			e.status.SettleExecLogEntryAt(entry, models.EntryStateError)
@@ -128,6 +131,16 @@ func (e *ExplanationService) invoke(
 		return false
 	}
 	return true
+}
+
+// invocationContext bounds a single explanation or quiz tool invocation by
+// cfg.MaxIterationDuration so a hung tool cannot hold the feedback loop. Each
+// invocation gets its own deadline; a zero duration means unlimited.
+func (e *ExplanationService) invocationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if e.cfg.MaxIterationDuration <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, e.cfg.MaxIterationDuration)
 }
 
 // quizInvoke runs a quiz-generation invocation and returns the file content.

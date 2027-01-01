@@ -833,3 +833,118 @@ func TestCreatePlanConfigCarriesSimplifyInvocation(t *testing.T) {
 		t.Fatalf("create config lacks simplify invocation: %+v", cfg.SimplifyInvocation)
 	}
 }
+
+const (
+	blockingExplainToolEnv = "DETERMINED_TEST_BLOCKING_EXPLAIN_TOOL"
+	blockingExplainDelay   = 1500 * time.Millisecond
+	onDemandExplainTimeout = 500 * time.Millisecond
+	blockingExplainText    = "The widget works.\n\n## Widget behavior\n\nThe widget is enabled."
+)
+
+type blockingExplainTool struct{ binary string }
+
+func (blockingExplainTool) Name() string { return "blocking-explain" }
+
+func (blockingExplainTool) Identity() models.ToolIdentity {
+	return models.ToolIdentity{Name: "blocking-explain"}
+}
+
+func (t blockingExplainTool) Invocation(prompt string) models.Invocation {
+	return models.Invocation{
+		Binary: t.binary,
+		Args:   []string{"-test.run=^TestBlockingExplainToolProcess$", "--", prompt},
+	}
+}
+
+// TestBlockingExplainToolProcess is the stand-in tool process for the on-demand
+// timeout tests. It blocks past the configured deadline before writing its
+// artifact, so an unbounded invocation runs to completion instead of timing out.
+func TestBlockingExplainToolProcess(t *testing.T) {
+	mode := os.Getenv(blockingExplainToolEnv)
+	if mode == "" {
+		return
+	}
+	prompt := strings.Join(os.Args, "\n")
+	switch mode {
+	case "explanation":
+		if strings.Contains(prompt, "Write only QUIZ.json") {
+			return
+		}
+		time.Sleep(blockingExplainDelay)
+		if err := os.WriteFile("EXPLANATION.md", []byte(blockingExplainText), 0o644); err != nil {
+			t.Fatalf("write explanation: %v", err)
+		}
+	case "quiz":
+		if strings.Contains(prompt, "Write only EXPLANATION.md") {
+			if err := os.WriteFile("EXPLANATION.md", []byte(blockingExplainText), 0o644); err != nil {
+				t.Fatalf("write explanation: %v", err)
+			}
+			return
+		}
+		time.Sleep(blockingExplainDelay)
+		question := `{"question":"What changed?","choices":["A","B","C","D"],"correctIndex":0,"rationale":"The widget was enabled.","sourceSection":"Widget behavior"}`
+		quiz := `{"questions":[` + strings.Join([]string{question, question, question, question, question}, ",") + `]}`
+		if err := os.WriteFile("QUIZ.json", []byte(quiz), 0o644); err != nil {
+			t.Fatalf("write quiz: %v", err)
+		}
+	default:
+		t.Fatalf("unknown blocking tool mode %q", mode)
+	}
+}
+
+func prepareBlockingExplainRun(t *testing.T, mode string) (string, blockingExplainTool) {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate test binary: %v", err)
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv(blockingExplainToolEnv, mode)
+	return dir, blockingExplainTool{binary: binary}
+}
+
+func TestOnDemandExplanationHonorsMaxIterationDuration(t *testing.T) {
+	dir, tool := prepareBlockingExplainRun(t, "explanation")
+	status := newPlanStatusService(fixedClock{now: time.Now()}, models.GitContext{}, models.ToolIdentity{})
+
+	runExplain(context.Background(), tool, status, onDemandExplainTimeout)
+
+	snapshot := status.Snapshot()
+	if snapshot.ExplainPhase != models.ExplainPhaseFailed {
+		t.Fatalf("explain phase = %q, want %q after the tool blocked past the deadline", snapshot.ExplainPhase, models.ExplainPhaseFailed)
+	}
+	if len(snapshot.ExecLog) != 1 || snapshot.ExecLog[0].State != models.EntryStateError {
+		t.Fatalf("exec log = %+v, want one failed explanation entry", snapshot.ExecLog)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "EXPLANATION.md")); !os.IsNotExist(err) {
+		t.Fatalf("EXPLANATION.md exists despite the timeout: %v", err)
+	}
+}
+
+func TestOnDemandQuizHonorsMaxIterationDuration(t *testing.T) {
+	dir, tool := prepareBlockingExplainRun(t, "quiz")
+	status := newPlanStatusService(fixedClock{now: time.Now()}, models.GitContext{}, models.ToolIdentity{})
+
+	runExplain(context.Background(), tool, status, onDemandExplainTimeout)
+
+	snapshot := status.Snapshot()
+	if snapshot.ExplainPhase != models.ExplainPhaseSucceeded {
+		t.Fatalf("explain phase = %q, want %q", snapshot.ExplainPhase, models.ExplainPhaseSucceeded)
+	}
+	if snapshot.QuizPhase != models.QuizPhaseFailed {
+		t.Fatalf("quiz phase = %q, want %q after the tool blocked past the deadline", snapshot.QuizPhase, models.QuizPhaseFailed)
+	}
+	if len(snapshot.ExecLog) != 2 {
+		t.Fatalf("exec log entries = %d, want explanation plus one quiz invocation", len(snapshot.ExecLog))
+	}
+	if snapshot.ExecLog[0].State != models.EntryStateOK || snapshot.ExecLog[1].State != models.EntryStateError {
+		t.Fatalf("exec log states = %q, %q, want ok then error", snapshot.ExecLog[0].State, snapshot.ExecLog[1].State)
+	}
+	if len(snapshot.Quiz) != 0 {
+		t.Fatalf("quiz = %+v, want no questions after the quiz invocation timed out", snapshot.Quiz)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "QUIZ.json")); !os.IsNotExist(err) {
+		t.Fatalf("QUIZ.json exists despite the timeout: %v", err)
+	}
+}

@@ -183,13 +183,13 @@ func main() {
 		if *reviewPlan {
 			outcome = runReviewPlan(ctx, selected, *budget, *maxStepPasses, *maxFailures, clock, logs)
 		} else if *plan != "" {
-			outcome = runPlan(ctx, selected, planInput(*plan, flag.Args()), planMode, *budget, *maxStepPasses, *maxFailures, *interactive, executing, *statusHost, executor, clock, logs, *milestones)
+			outcome = runPlan(ctx, selected, planInput(*plan, flag.Args()), planMode, *budget, *maxStepPasses, *maxFailures, *maxIterationDuration, *interactive, executing, *statusHost, executor, clock, logs, *milestones)
 			if shouldExecuteAfterPlan(executing, *interactive, outcome) &&
 				approveExecution(ctx, clients.NewStdinPrompter(os.Stdout, os.Stdin)) {
 				outcome = runHeadlessExec(ctx, executionTool, *statusHost, executor, clock)
 			}
 		} else if *interactive {
-			outcome = runInteractiveExec(ctx, selected, *budget, *maxFailures, *statusHost, executor, clock, logs)
+			outcome = runInteractiveExec(ctx, selected, *budget, *maxFailures, *maxIterationDuration, *statusHost, executor, clock, logs)
 		} else {
 			outcome = runHeadlessExec(ctx, executionTool, *statusHost, executor, clock)
 		}
@@ -551,15 +551,17 @@ func runMilestoneLoop(ctx context.Context, cfg models.Config, milestone mileston
 
 // runExplain generates the explanation and quiz on demand from the status
 // page, creating the necessary infrastructure fresh. It is called from the
-// feedback loop when the user clicks Generate Explanation.
-func runExplain(ctx context.Context, tool models.Tool, status services.ExecStatusReporter) {
+// feedback loop when the user clicks Generate Explanation. Each invocation is
+// bounded by maxIterationDuration so a hung tool returns control to the loop.
+func runExplain(ctx context.Context, tool models.Tool, status services.ExecStatusReporter, maxIterationDuration time.Duration) {
 	cfg := models.Config{
-		StopFile:        "STOP.md",
-		PlanFile:        "PLAN.md",
-		StepsFile:       "STEPS.md",
-		ExplanationFile: "EXPLANATION.md",
-		QuizFile:        "QUIZ.json",
-		ProtectedFiles:  []string{"PLAN.md", "TESTS.md", "CRITERIA.md"},
+		StopFile:             "STOP.md",
+		PlanFile:             "PLAN.md",
+		StepsFile:            "STEPS.md",
+		ExplanationFile:      "EXPLANATION.md",
+		QuizFile:             "QUIZ.json",
+		ProtectedFiles:       []string{"PLAN.md", "TESTS.md", "CRITERIA.md"},
+		MaxIterationDuration: maxIterationDuration,
 	}
 	explainer := services.NewExplanationService(
 		clients.NewExecCommandRunner(),
@@ -626,7 +628,7 @@ func runUpdateCommand() {
 // questions to the user until a plan is produced. With interactive set, a
 // local web server shows the session live. Executing selects automatic live
 // execution; otherwise the page offers its Implement button after planning.
-func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.PlanMode, budget time.Duration, maxStepPasses, maxFailures int, interactive, executing bool, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink, milestoneArgs ...bool) models.Outcome {
+func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.PlanMode, budget time.Duration, maxStepPasses, maxFailures int, maxIterationDuration time.Duration, interactive, executing bool, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink, milestoneArgs ...bool) models.Outcome {
 	cfg := createPlanConfig(tool, goal, mode, budget, maxStepPasses, maxFailures, milestoneArgs...)
 	orchestrator := services.NewPlanOrchestrator(
 		clients.NewExecCommandRunner(),
@@ -640,14 +642,14 @@ func runPlan(ctx context.Context, tool models.Tool, goal string, mode models.Pla
 	if !interactive {
 		return orchestrator.Run(ctx)
 	}
-	return runInteractivePlan(ctx, orchestrator, tool, executing, statusHost, execute, clock)
+	return runInteractivePlan(ctx, orchestrator, tool, executing, statusHost, execute, clock, maxIterationDuration)
 }
 
 // runInteractivePlan wraps a planning run with the live status web server. A
 // bind failure aborts before the AI tool is ever invoked. A ready plan either
 // offers implementation or executes automatically, then stays viewable until
 // the user presses Enter or interrupts.
-func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestrator, tool models.Tool, executing bool, statusHost string, execute planExecutor, clock services.Clock) models.Outcome {
+func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestrator, tool models.Tool, executing bool, statusHost string, execute planExecutor, clock services.Clock, maxIterationDuration time.Duration) models.Outcome {
 	status := newPlanStatusService(clock, clients.NewGitContextReader().Read(ctx), tool.Identity())
 	server, cleanup, ok := startStatusSession(status, clock, statusHost)
 	if !ok {
@@ -660,7 +662,7 @@ func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestr
 	}
 	switch postPlanActionFor(executing, outcome) {
 	case postPlanOffer:
-		explain := func(ctx context.Context) { runExplain(ctx, tool, status) }
+		explain := func(ctx context.Context) { runExplain(ctx, tool, status, maxIterationDuration) }
 		return holdStatusPage(ctx, orchestrator, status, server.URL(), execute, explain, outcome)
 	case postPlanAutoExec:
 		if !approveExecution(ctx, status) {
@@ -747,7 +749,7 @@ func continueHeadlessExec(ctx context.Context, status *services.PlanStatusServic
 	return execute(ctx, status)
 }
 
-func runInteractiveExec(ctx context.Context, tool models.Tool, budget time.Duration, maxFailures int, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink) models.Outcome {
+func runInteractiveExec(ctx context.Context, tool models.Tool, budget time.Duration, maxFailures int, maxIterationDuration time.Duration, statusHost string, execute planExecutor, clock services.Clock, logs services.LogSink) models.Outcome {
 	cfg := createPlanConfig(tool, "", models.PlanModeStandard, budget, 0, maxFailures)
 	status := newPlanStatusService(clock, clients.NewGitContextReader().Read(ctx), tool.Identity())
 	server, cleanup, ok := startStatusSession(status, clock, statusHost)
@@ -767,7 +769,7 @@ func runInteractiveExec(ctx context.Context, tool models.Tool, budget time.Durat
 	}
 	status.OfferImplement()
 	fmt.Fprintf(os.Stdout, "determined: status page still serving at %s — annotate sections, click Implement to run again after a failure, or press Enter to exit\n", server.URL())
-	explain := func(ctx context.Context) { runExplain(ctx, tool, status) }
+	explain := func(ctx context.Context) { runExplain(ctx, tool, status, maxIterationDuration) }
 	return serveFeedbackLoop(ctx, orchestrator, status, execute, explain, outcome)
 }
 
