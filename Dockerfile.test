@@ -10,7 +10,8 @@ FROM golang:1.25-alpine
 
 # Node.js 22 (LTS) for the plan-status-page JS test harness. The page's
 # markdown renderer is vendored as a UMD bundle, so no npm install is needed.
-RUN apk add --no-cache nodejs
+# git is required by workspace tests that exercise real git commands.
+RUN apk add --no-cache nodejs git
 
 WORKDIR /src
 COPY . .

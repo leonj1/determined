@@ -35,14 +35,20 @@ func (ExecGitWorkspace) CreateBranch(ctx context.Context, name models.BranchName
 	return gitRun(ctx, "checkout", "-b", string(name))
 }
 
-// Squash collapses every commit after base into one: a soft reset moves the
-// branch back to base while keeping the accumulated tree staged, and a single
-// commit records it under the given message.
+// Squash collapses every commit after base into one: a commit is built from
+// the current HEAD's tree with base as its parent, then a soft reset moves the
+// branch to it. The index and working tree are left untouched, so any pending
+// staged changes stay staged instead of being swept into the squash commit.
 func (ExecGitWorkspace) Squash(ctx context.Context, base models.CommitSHA, message string) error {
-	if err := gitRun(ctx, "reset", "--soft", string(base)); err != nil {
+	tree, err := gitOutput(ctx, "rev-parse", "HEAD^{tree}")
+	if err != nil {
 		return err
 	}
-	return gitRun(ctx, "commit", "-m", message)
+	commit, err := gitOutput(ctx, "commit-tree", tree, "-p", string(base), "-m", message)
+	if err != nil {
+		return err
+	}
+	return gitRun(ctx, "reset", "--soft", commit)
 }
 
 // gitOutput runs a git command and returns its trimmed stdout.
