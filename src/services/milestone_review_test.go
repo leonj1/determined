@@ -3,7 +3,9 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +66,90 @@ func TestMilestoneParserIgnoresTrailerHeadingsInsideFences(t *testing.T) {
 	}
 	if len(doc.Milestones) != 2 {
 		t.Fatalf("expected both milestones, got %d", len(doc.Milestones))
+	}
+}
+
+func outOfOrderMilestones() string {
+	return "# Milestones\n\n## Milestone 2: second\nGoal: ship second\nWorking state: works too\nRisks retired: none\nDepends on: 1\n\n## Milestone 1: first\nGoal: ship first\nWorking state: works\nRisks retired: none\nDepends on: none\n"
+}
+
+func TestNextMilestoneUsesNumericOrderWhenHeadingsAreOutOfOrder(t *testing.T) {
+	doc, err := ParseMilestones(outOfOrderMilestones())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewMilestoneState(doc)
+	if n, ok := NextMilestone(state, doc); !ok || n != 1 {
+		t.Fatalf("expected lowest-numbered milestone 1 first, got %d (ok=%v)", n, ok)
+	}
+	state = MarkVerified(state, 1)
+	if n, ok := NextMilestone(state, doc); !ok || n != 2 {
+		t.Fatalf("expected milestone 2 after milestone 1 verified, got %d (ok=%v)", n, ok)
+	}
+}
+
+type scriptedMilestoneRunner struct {
+	files      *reviewFileStore
+	elaborated []int
+}
+
+func (r *scriptedMilestoneRunner) Run(_ context.Context, inv models.Invocation, out io.Writer) error {
+	prompt := strings.Join(inv.Args, " ")
+	switch {
+	case strings.Contains(prompt, "Elaborate milestone "):
+		fields := strings.Fields(prompt)
+		for i := 0; i+2 < len(fields); i++ {
+			if fields[i] == "Elaborate" && fields[i+1] == "milestone" {
+				n, err := strconv.Atoi(fields[i+2])
+				if err != nil {
+					return fmt.Errorf("parse elaborated milestone from %q: %w", prompt, err)
+				}
+				r.elaborated = append(r.elaborated, n)
+				break
+			}
+		}
+		r.files.data["STEPS.md"] = "- [x] complete milestone work\n"
+		r.files.data["STOP.md"] = "done\n"
+	case strings.Contains(prompt, "VERDICT: PASS"):
+		fmt.Fprintln(out, "VERDICT: PASS")
+		fmt.Fprintln(out, "RATIONALE: meets the gate")
+	}
+	return nil
+}
+
+func TestMilestoneRunSelectsNumericOrderForOutOfOrderHeadings(t *testing.T) {
+	files := &reviewFileStore{
+		data:      map[string]string{"PLAN.md": "# Plan\n", "MILESTONES.md": outOfOrderMilestones(), "STEPS.md": "old steps\n"},
+		readError: map[string]error{},
+	}
+	runner := &scriptedMilestoneRunner{files: files}
+	cfg := models.Config{
+		PlanFile:           "PLAN.md",
+		StepsFile:          "STEPS.md",
+		StopFile:           "STOP.md",
+		MilestonesFile:     "MILESTONES.md",
+		MilestoneStateFile: ".determined/milestones.json",
+		DivergenceFile:     "DIVERGENCE.md",
+		MaxIntentRetries:   2,
+		MaxPlanRevisions:   3,
+		Tool:               models.DroidTool{},
+	}
+	factory := func(inner models.Config) *Orchestrator {
+		return NewOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, inner)
+	}
+	o := NewMilestoneOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, cfg, factory, nil)
+	if got := o.Run(context.Background()); got != models.OutcomeStopped {
+		t.Fatalf("expected all milestones to complete, got %v", got)
+	}
+	if len(runner.elaborated) != 2 || runner.elaborated[0] != 1 || runner.elaborated[1] != 2 {
+		t.Fatalf("expected milestones elaborated in numeric order [1 2], got %v", runner.elaborated)
+	}
+	state, found, err := LoadMilestoneState(files, cfg.MilestoneStateFile)
+	if err != nil || !found {
+		t.Fatalf("expected persisted milestone state, found=%v err=%v", found, err)
+	}
+	if !state.Milestones["1"].Verified || !state.Milestones["2"].Verified {
+		t.Fatalf("expected both milestones verified, got %+v", state.Milestones)
 	}
 }
 

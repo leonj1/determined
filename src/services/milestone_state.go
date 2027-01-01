@@ -77,14 +77,18 @@ func Replan(s models.MilestoneState, from int) models.MilestoneState {
 	return s
 }
 
-// NextMilestone returns the first unverified milestone in document order.
+// NextMilestone returns the lowest-numbered unverified milestone.
 func NextMilestone(s models.MilestoneState, d MilestoneDocument) (int, bool) {
+	next, found := 0, false
 	for _, m := range d.Milestones {
-		if !s.Milestones[strconv.Itoa(m.Number)].Verified {
-			return m.Number, true
+		if s.Milestones[strconv.Itoa(m.Number)].Verified {
+			continue
+		}
+		if !found || m.Number < next {
+			next, found = m.Number, true
 		}
 	}
-	return 0, false
+	return next, found
 }
 
 // AllVerified reports whether the non-empty state has no unfinished milestone.
