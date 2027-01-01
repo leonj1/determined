@@ -263,15 +263,7 @@ func (o *Orchestrator) uncheckStep(index int) {
 	if err != nil {
 		return
 	}
-	lines, count := strings.Split(content, "\n"), -1
-	for i, line := range lines {
-		if _, ok := checkboxItem(line); ok {
-			count++
-		}
-		if count == index && strings.Contains(line, "[x]") {
-			lines[i] = strings.Replace(line, "[x]", "[ ]", 1)
-			break
-		}
+	if updated, changed := uncheckStepContent(content, index); changed {
+		_ = o.files.Write(o.cfg.StepsFile, updated)
 	}
-	_ = o.files.Write(o.cfg.StepsFile, strings.Join(lines, "\n"))
 }
