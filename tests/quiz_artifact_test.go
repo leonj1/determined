@@ -54,6 +54,59 @@ func TestQuizIgnoresHeadingsInsideCodeAndBelowLevelTwo(t *testing.T) {
 	}
 }
 
+func TestQuizRequiresExplicitCorrectIndex(t *testing.T) {
+	tests := []struct {
+		name         string
+		correctIndex json.RawMessage
+		wantError    string
+	}{
+		{name: "explicit zero", correctIndex: json.RawMessage("0")},
+		{name: "omitted", wantError: "quiz question 1: correctIndex must be present and non-null"},
+		{name: "null", correctIndex: json.RawMessage("null"), wantError: "quiz question 1: correctIndex must be present and non-null"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			content := buildQuizJSONWithCorrectIndex(t, test.correctIndex)
+			_, err := services.ParseQuiz(content, "## Widget behavior\n\nDetails.")
+			if test.wantError == "" {
+				if err != nil {
+					t.Fatalf("parse quiz with explicit zero: %v", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != test.wantError {
+				t.Fatalf("error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
+func buildQuizJSONWithCorrectIndex(t *testing.T, correctIndex json.RawMessage) string {
+	t.Helper()
+	type questionFixture struct {
+		Question      string          `json:"question"`
+		Choices       []string        `json:"choices"`
+		CorrectIndex  json.RawMessage `json:"correctIndex,omitempty"`
+		Rationale     string          `json:"rationale"`
+		SourceSection string          `json:"sourceSection"`
+	}
+	questions := make([]questionFixture, 5)
+	for i := range questions {
+		questions[i] = questionFixture{
+			Question: "What changed?", Choices: []string{"A", "B", "C", "D"},
+			CorrectIndex: correctIndex, Rationale: "The explanation says A.",
+			SourceSection: "Widget behavior",
+		}
+	}
+	content, err := json.Marshal(struct {
+		Questions []questionFixture `json:"questions"`
+	}{Questions: questions})
+	if err != nil {
+		t.Fatalf("marshal quiz: %v", err)
+	}
+	return strings.TrimSpace(string(content))
+}
+
 func assertQuizParse(t *testing.T, explanation string, source string, wantError string) {
 	t.Helper()
 	_, err := services.ParseQuiz(buildQuizJSON(t, source), explanation)
