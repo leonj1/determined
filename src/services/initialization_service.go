@@ -17,6 +17,13 @@ type DocumentStore interface {
 	Replace(models.DestinationPath, models.DocumentContent) error
 }
 
+// BatchDocumentStore installs document replacements together, staging every
+// replacement before changing any destination and restoring earlier writes when
+// a later replacement fails.
+type BatchDocumentStore interface {
+	ReplaceAll([]models.DocumentReplacement) error
+}
+
 // InitializationService installs the personal knowledge documents.
 type InitializationService struct {
 	source DocumentSource
@@ -35,17 +42,23 @@ func NewInitializationService(
 
 // Run fetches every document before replacing any local destination.
 func (s *InitializationService) Run(ctx context.Context) error {
-	contents := make([]models.DocumentContent, 0, len(s.cfg.Documents))
+	replacements := make([]models.DocumentReplacement, 0, len(s.cfg.Documents))
 	for _, document := range s.cfg.Documents {
 		content, err := s.source.Fetch(ctx, document.Source)
 		if err != nil {
 			return fmt.Errorf("fetch %s: %w", document.Source, err)
 		}
-		contents = append(contents, content)
+		replacements = append(replacements, models.DocumentReplacement{
+			Destination: document.Destination,
+			Content:     content,
+		})
 	}
-	for index, document := range s.cfg.Documents {
-		if err := s.store.Replace(document.Destination, contents[index]); err != nil {
-			return fmt.Errorf("write %s: %w", document.Destination, err)
+	if store, ok := s.store.(BatchDocumentStore); ok {
+		return store.ReplaceAll(replacements)
+	}
+	for _, replacement := range replacements {
+		if err := s.store.Replace(replacement.Destination, replacement.Content); err != nil {
+			return fmt.Errorf("write %s: %w", replacement.Destination, err)
 		}
 	}
 	return nil

@@ -15,6 +15,12 @@ type InitializationDocument struct {
 	Destination DestinationPath
 }
 
+// DocumentReplacement pairs a destination with the content to install there.
+type DocumentReplacement struct {
+	Destination DestinationPath
+	Content     DocumentContent
+}
+
 // InitializationConfig contains the documents installed by -init.
 type InitializationConfig struct {
 	Documents []InitializationDocument
