@@ -23,6 +23,8 @@ type MilestoneDocument struct {
 
 var milestoneHeading = regexp.MustCompile(`^## Milestone ([0-9]+):\s*(.*)$`)
 
+var milestoneNumber = regexp.MustCompile(`[0-9]+`)
+
 // ParseMilestones validates and parses milestone headings outside code fences.
 func ParseMilestones(content string) (MilestoneDocument, error) {
 	starts := milestoneStarts(content)
@@ -56,7 +58,34 @@ func ParseMilestones(content string) (MilestoneDocument, error) {
 			break
 		}
 	}
-	return doc, nil
+	return doc, validateDependencies(doc)
+}
+
+// validateDependencies rejects references to milestones absent from the plan.
+func validateDependencies(doc MilestoneDocument) error {
+	present := map[int]bool{}
+	for _, m := range doc.Milestones {
+		present[m.Number] = true
+	}
+	for _, m := range doc.Milestones {
+		for _, dep := range milestoneDependencies(m.DependsOn) {
+			if !present[dep] {
+				return fmt.Errorf("milestone %d depends on missing milestone %d", m.Number, dep)
+			}
+		}
+	}
+	return nil
+}
+
+// milestoneDependencies extracts referenced milestone numbers from free text.
+func milestoneDependencies(text string) []int {
+	var deps []int
+	for _, token := range milestoneNumber.FindAllString(text, -1) {
+		if n, err := strconv.Atoi(token); err == nil {
+			deps = append(deps, n)
+		}
+	}
+	return deps
 }
 
 // milestoneStarts locates milestone headings while ignoring fenced examples.
