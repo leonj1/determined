@@ -520,6 +520,63 @@ test("resuming the tail clears scrollback and refetches the newest window", asyn
   assert.equal(browser.run(`document.getElementById("log-jump").hidden`), true);
 });
 
+test("clicking Live while a scrollback poll is in flight keeps the newest lines", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.fetchUrls = [];
+    globalThis.releasePoll = null;
+    globalThis.pollHeld = false;
+    fetch = (url) => {
+      fetchUrls.push(url);
+      if (url === "/logs?since=30" && !pollHeld) {
+        pollHeld = true;
+        return new Promise((resolve) => {
+          releasePoll = () => resolve({
+            ok: true,
+            json: async () => ({ lines: [], nextSeq: 30, latestSeq: 30 }),
+          });
+        });
+      }
+      if (url === "/logs?since=30") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ lines: [], nextSeq: 30, latestSeq: 30 }),
+        });
+      }
+      if (url === "/logs?since=10") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            lines: Array.from({ length: 20 }, (_v, i) => ({
+              seq: i + 11, stream: "exec", entry: 0, text: "line " + (i + 11) + "\\n",
+            })),
+            nextSeq: 30, latestSeq: 30,
+          }),
+        });
+      }
+      return Promise.resolve({ ok: false });
+    };
+    syncLogHeaders("exec", [{ at: "2026-07-24T10:00:00Z", message: "executing", state: "running" }]);
+    logTailing = false;
+    logLatest = 30;
+    requestLogFetch();
+  `);
+  browser.run(`document.getElementById("log-jump").listeners.click();`);
+  browser.run(`releasePoll();`);
+  const requested = await browser.run(`
+    (async () => {
+      while (logFetchRunning || logFetchPending) await Promise.resolve();
+      return fetchUrls.join(",");
+    })()
+  `);
+
+  assert.equal(requested, "/logs?since=30,/logs?since=10");
+  assert.equal(browser.run(`logWindow.length`), 20);
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[0].textContent`), "line 11");
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[19].textContent`), "line 30");
+  assert.equal(browser.run(`document.getElementById("log-jump").hidden`), true);
+});
+
 test("log fetches wait for a render frame before requesting the next batch", async () => {
   const browser = createPageEnvironment();
   const order = await browser.run(`
