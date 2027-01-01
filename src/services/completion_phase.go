@@ -53,10 +53,17 @@ func (o *Orchestrator) runCompletionPhase(ctx context.Context) (models.Outcome, 
 		fmt.Fprintf(o.terminal, "determined: could not create %s: %v\n", o.cfg.StopFile, err)
 		return models.OutcomeDroidFailed, true
 	}
+	o.completionAuthorized = true
 	return models.OutcomeStopped, true
 }
 
 func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) {
+	// Any STOP.md present before the audit is unauthorized: the completion
+	// phase has not approved completion yet. Clear it so the audit cannot
+	// mistake a worker-written sentinel for its own approval.
+	if o.files.Exists(o.cfg.StopFile) {
+		_ = o.files.Remove(o.cfg.StopFile)
+	}
 	result := o.invokeReadOnly(ctx, auditPrompt, "auditing the whole plan")
 	if result.stop || !result.succeeded {
 		return result.outcome, result.stop
