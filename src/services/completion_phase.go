@@ -83,9 +83,15 @@ func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) 
 }
 
 func (o *Orchestrator) applyAuditGap(output, rationale string) {
-	if n, err := strconv.Atoi(fieldValue(output, "STEP:")); err == nil && n > 0 {
-		o.uncheckStep(n - 1)
-	} else {
+	steps := o.parsedSteps()
+	n, err := strconv.Atoi(fieldValue(output, "STEP:"))
+	reopened := err == nil && n > 0 && n <= len(steps) && o.uncheckStep(n-1)
+	if !reopened {
+		if err == nil && n > 0 {
+			fmt.Fprintf(o.terminal,
+				"determined: whole-plan audit returned an invalid step reference (STEP: %d); STEPS.md has %d parseable step(s); queueing an explicit remediation step\n",
+				n, len(steps))
+		}
 		title := fieldValue(output, "TEST:")
 		if title == "" {
 			title = "Resolve whole-plan audit gap"
@@ -258,20 +264,59 @@ func (o *Orchestrator) appendStep(text, purpose, done string) {
 	_ = o.files.Append(o.cfg.StepsFile, fmt.Sprintf("\n- [ ] %s\n  Purpose: %s\n  Done when: %s\n", text, purpose, done))
 }
 
-func (o *Orchestrator) uncheckStep(index int) {
+func (o *Orchestrator) uncheckStep(index int) bool {
 	content, err := o.files.Read(o.cfg.StepsFile)
 	if err != nil {
-		return
+		return false
 	}
-	lines, count := strings.Split(content, "\n"), -1
+	lines := strings.Split(content, "\n")
+	count := -1
+	inFence := false
+	inItem := false
 	for i, line := range lines {
-		if _, ok := checkboxItem(line); ok {
-			count++
+		if !inFence {
+			if step, ok := checkboxItem(line); ok {
+				count++
+				inItem = true
+				if count == index {
+					if !step.Completed {
+						return false
+					}
+					lines[i] = reopenCheckbox(line)
+					return o.files.Write(o.cfg.StepsFile, strings.Join(lines, "\n")) == nil
+				}
+				continue
+			}
 		}
-		if count == index && strings.Contains(line, "[x]") {
-			lines[i] = strings.Replace(line, "[x]", "[ ]", 1)
-			break
+		if !inItem {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case inFence:
+			if strings.HasPrefix(trimmed, "```") {
+				inFence = false
+			}
+		case trimmed == "":
+			inItem = false
+		case hasFoldPrefix(trimmed, purposePrefix), hasFoldPrefix(trimmed, doneWhenPrefix):
+		case strings.HasPrefix(trimmed, "```"):
+			inFence = true
+		case isIndented(line):
+		default:
+			inItem = false
 		}
 	}
-	_ = o.files.Write(o.cfg.StepsFile, strings.Join(lines, "\n"))
+	return false
+}
+
+// reopenCheckbox replaces the checked mark in a checkbox line with an
+// unchecked one, preserving the rest of the line.
+func reopenCheckbox(line string) string {
+	for _, mark := range []string{"[x]", "[X]"} {
+		if idx := strings.Index(line, mark); idx >= 0 {
+			return line[:idx] + "[ ]" + line[idx+len(mark):]
+		}
+	}
+	return line
 }
