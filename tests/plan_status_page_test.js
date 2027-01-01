@@ -500,6 +500,80 @@ test("paging backwards fetches 10 older lines, trims to 25, and suspends the tai
   assert.equal(browser.run(`document.getElementById("log-jump").textContent`), "⏬ Live (5 new)");
 });
 
+test("a failed HTTP scrollback request shows an error and retry restores older lines", async () => {
+  const browser = createPageEnvironment();
+  await browser.run(`
+    globalThis.fetchUrls = [];
+    fetch = async (url) => {
+      fetchUrls.push(url);
+      if (fetchUrls.length === 1) return { ok: false, status: 500 };
+      return { ok: true, json: async () => ({
+        lines: [{ seq: 20, stream: "exec", entry: 0, text: "line 20" }],
+        nextSeq: 20, latestSeq: 40,
+      }) };
+    };
+    syncLogHeaders("exec", [{ at: "2026-07-24T10:00:00Z", message: "executing", state: "running" }]);
+    appendTailBatch({
+      lines: Array.from({ length: 20 }, (_v, i) =>
+        ({ seq: i + 21, stream: "exec", entry: 0, text: "line " + (i + 21) }))
+    });
+    logLatest = 40;
+    fetchOlderLogs().then(() => "done");
+  `);
+
+  assert.equal(browser.run(`logViews.exec.bodies[0].children.length`), 20);
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[0].textContent`), "line 21");
+  assert.equal(browser.registry.get("log-error").hidden, false);
+  assert.match(browser.registry.get("log-error-text").textContent, /HTTP 500/);
+  assert.match(browser.registry.get("exec-log-error-text").textContent, /HTTP 500/);
+
+  browser.registry.get("log-error-retry").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(browser.registry.get("log-error").hidden, true);
+  assert.equal(browser.run(`fetchUrls.join(",")`), "/logs?before=21,/logs?before=21");
+  assert.equal(browser.run(`logViews.exec.bodies[0].children.length`), 21);
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[0].textContent`), "line 20");
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[1].textContent`), "line 21");
+});
+
+test("a network failure while loading older logs shows a retryable error", async () => {
+  const browser = createPageEnvironment();
+  await browser.run(`
+    globalThis.fetchUrls = [];
+    fetch = async (url) => {
+      fetchUrls.push(url);
+      if (fetchUrls.length === 1) throw new Error("offline");
+      return { ok: true, json: async () => ({
+        lines: [{ seq: 20, stream: "exec", entry: 0, text: "line 20" }],
+        nextSeq: 20, latestSeq: 40,
+      }) };
+    };
+    syncLogHeaders("exec", [{ at: "2026-07-24T10:00:00Z", message: "executing", state: "running" }]);
+    appendTailBatch({
+      lines: Array.from({ length: 20 }, (_v, i) =>
+        ({ seq: i + 21, stream: "exec", entry: 0, text: "line " + (i + 21) }))
+    });
+    logLatest = 40;
+    fetchOlderLogs().then(() => "done");
+  `);
+
+  assert.equal(browser.run(`logViews.exec.bodies[0].children.length`), 20);
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[0].textContent`), "line 21");
+  assert.equal(browser.registry.get("exec-log-error").hidden, false);
+  assert.match(browser.registry.get("exec-log-error-text").textContent, /Could not reach the server/);
+  assert.match(browser.registry.get("log-error-text").textContent, /Could not reach the server/);
+
+  browser.registry.get("exec-log-error-retry").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(browser.registry.get("exec-log-error").hidden, true);
+  assert.equal(browser.run(`fetchUrls.join(",")`), "/logs?before=21,/logs?before=21");
+  assert.equal(browser.run(`logViews.exec.bodies[0].children.length`), 21);
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[0].textContent`), "line 20");
+  assert.equal(browser.run(`logViews.exec.bodies[0].children[1].textContent`), "line 21");
+});
+
 test("resuming the tail clears scrollback and refetches the newest window", async () => {
   const browser = createPageEnvironment();
   const requested = await browser.run(`
