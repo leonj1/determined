@@ -78,11 +78,14 @@ func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) 
 	if !o.spendRemediation("whole-plan audit", verdict.Rationale) {
 		return models.OutcomeRemediationBudget, true
 	}
-	o.applyAuditGap(result.output, verdict.Rationale)
+	if err := o.applyAuditGap(result.output, verdict.Rationale); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not persist audit remediation: %v\n", err)
+		return models.OutcomeDroidFailed, true
+	}
 	return models.OutcomeStopped, false
 }
 
-func (o *Orchestrator) applyAuditGap(output, rationale string) {
+func (o *Orchestrator) applyAuditGap(output, rationale string) error {
 	if n, err := strconv.Atoi(fieldValue(output, "STEP:")); err == nil && n > 0 {
 		o.uncheckStep(n - 1)
 	} else {
@@ -90,9 +93,12 @@ func (o *Orchestrator) applyAuditGap(output, rationale string) {
 		if title == "" {
 			title = "Resolve whole-plan audit gap"
 		}
-		o.appendStep("Audit remediation: "+title, "The implementation aligns with the goal.", rationale)
+		if err := o.appendStep("Audit remediation: "+title, "The implementation aligns with the goal.", rationale); err != nil {
+			return err
+		}
 	}
 	_ = o.files.Append("FIXES.md", fmt.Sprintf("- Audit gap: %s\n", rationale))
+	return nil
 }
 
 func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outcome, bool) {
@@ -111,7 +117,12 @@ func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outco
 				_ = o.files.Append("NOTES.md", fmt.Sprintf("Advisory (%s): %s — %s\n", name, finding.Title, finding.Evidence))
 				continue
 			}
-			if !o.queueFinding(finding) {
+			queued, err := o.queueFinding(finding)
+			if err != nil {
+				fmt.Fprintf(o.terminal, "determined: could not persist remediation for %s finding %q: %v\n", name, finding.Title, err)
+				return models.OutcomeDroidFailed, true
+			}
+			if !queued {
 				return models.OutcomeRemediationBudget, true
 			}
 		}
@@ -119,17 +130,20 @@ func (o *Orchestrator) runRequiredSpecialists(ctx context.Context) (models.Outco
 	return models.OutcomeStopped, false
 }
 
-func (o *Orchestrator) queueFinding(f ReviewFinding) bool {
+func (o *Orchestrator) queueFinding(f ReviewFinding) (bool, error) {
 	if !o.spendRemediation(f.Specialist, f.Title) {
-		return false
+		return false, nil
+	}
+	id := fmt.Sprintf("F%d", o.nextFindingID+1)
+	text := fmt.Sprintf("Remediation (%s) %s: %s", f.Specialist, id, f.Title)
+	if err := o.appendStep(text, fmt.Sprintf("The %s finding %s no longer applies.", f.Specialist, id), "the targeted re-check answers RESOLVED."); err != nil {
+		return false, err
 	}
 	o.nextFindingID++
-	f.ID = fmt.Sprintf("F%d", o.nextFindingID)
-	text := fmt.Sprintf("Remediation (%s) %s: %s", f.Specialist, f.ID, f.Title)
+	f.ID = id
 	o.pendingFindings[text] = f
-	o.appendStep(text, fmt.Sprintf("The %s finding %s no longer applies.", f.Specialist, f.ID), "the targeted re-check answers RESOLVED.")
 	_ = o.files.Append("FIXES.md", fmt.Sprintf("- %s %s: %s; evidence: %s; fix: %s\n", f.Specialist, f.ID, f.Title, f.Evidence, f.Fix))
-	return true
+	return true, nil
 }
 
 func (o *Orchestrator) verifyRemediation(ctx context.Context, i int, step Step) (invocationResult, bool) {
@@ -254,8 +268,8 @@ func (o *Orchestrator) acceptedTradeOff(title string) bool {
 	return strings.Contains(strings.ToLower(section[1]), strings.ToLower(title))
 }
 
-func (o *Orchestrator) appendStep(text, purpose, done string) {
-	_ = o.files.Append(o.cfg.StepsFile, fmt.Sprintf("\n- [ ] %s\n  Purpose: %s\n  Done when: %s\n", text, purpose, done))
+func (o *Orchestrator) appendStep(text, purpose, done string) error {
+	return o.files.Append(o.cfg.StepsFile, fmt.Sprintf("\n- [ ] %s\n  Purpose: %s\n  Done when: %s\n", text, purpose, done))
 }
 
 func (o *Orchestrator) uncheckStep(index int) {
