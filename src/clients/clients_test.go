@@ -52,6 +52,82 @@ func TestUserCanReviewIterationLogAfterTheRun(t *testing.T) {
 	}
 }
 
+func TestInvocationsSharingASecondKeepDistinctIterationLogs(t *testing.T) {
+	dir := t.TempDir()
+	stamp := fixedClock{t: time.Date(2026, 6, 20, 9, 30, 0, 0, time.UTC)}
+	first := clients.NewFileLogSink(dir, stamp)
+	second := clients.NewFileLogSink(dir, stamp)
+
+	writeIterationLog(t, first, 1, "first invocation output")
+	writeIterationLog(t, second, 1, "second invocation output")
+
+	assertDistinctLogs(t, dir, "first invocation output", "second invocation output")
+}
+
+func TestInvocationsSharingASecondKeepDistinctVerificationLogs(t *testing.T) {
+	dir := t.TempDir()
+	stamp := fixedClock{t: time.Date(2026, 6, 20, 9, 30, 0, 0, time.UTC)}
+	first := clients.NewFileLogSink(dir, stamp)
+	second := clients.NewFileLogSink(dir, stamp)
+
+	writeVerificationLog(t, first, 1, "first verifier output")
+	writeVerificationLog(t, second, 1, "second verifier output")
+
+	assertDistinctLogs(t, dir, "first verifier output", "second verifier output")
+}
+
+func writeIterationLog(t *testing.T, sink clients.FileLogSink, iteration int, output string) {
+	t.Helper()
+	log, err := sink.OpenIteration(iteration)
+	if err != nil {
+		t.Fatalf("opening iteration %d log should succeed: %v", iteration, err)
+	}
+	if _, err := io.WriteString(log, output); err != nil {
+		t.Fatalf("writing iteration log should succeed: %v", err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatalf("closing iteration log should succeed: %v", err)
+	}
+}
+
+func writeVerificationLog(t *testing.T, sink clients.FileLogSink, iteration int, output string) {
+	t.Helper()
+	log, err := sink.OpenVerification(iteration)
+	if err != nil {
+		t.Fatalf("opening verification %d log should succeed: %v", iteration, err)
+	}
+	if _, err := io.WriteString(log, output); err != nil {
+		t.Fatalf("writing verification log should succeed: %v", err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatalf("closing verification log should succeed: %v", err)
+	}
+}
+
+func assertDistinctLogs(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading log dir should succeed: %v", err)
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("expected %d distinct log files, got %d", len(want), len(entries))
+	}
+	got := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("reading log file %s should succeed: %v", entry.Name(), err)
+		}
+		got[string(data)] = true
+	}
+	for _, output := range want {
+		if !got[output] {
+			t.Fatalf("expected a log containing %q, got files %v", output, got)
+		}
+	}
+}
+
 func TestRunnerReportsFailureWhenToolIsMissing(t *testing.T) {
 	runner := clients.NewExecCommandRunner()
 	inv := models.Invocation{Binary: "definitely-not-a-real-binary-xyz", Args: []string{"exec"}}
