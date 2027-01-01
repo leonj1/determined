@@ -36,6 +36,8 @@ func ParseSteps(content string) []Step {
 	var cur *Step
 	inFence := false
 	fenceIndent := ""
+	fenceLen := 0
+	fenceInfo := ""
 	for _, line := range strings.Split(content, "\n") {
 		if !inFence {
 			if step, ok := checkboxItem(line); ok {
@@ -55,7 +57,7 @@ func ParseSteps(content string) []Step {
 			// Strip only the fence opener's indentation so the code's own
 			// relative indentation survives.
 			cur.Text += "\n" + strings.TrimPrefix(line, fenceIndent)
-			if strings.HasPrefix(trimmed, "```") {
+			if closesFence(trimmed, fenceLen, fenceInfo) {
 				inFence = false
 			}
 		case trimmed == "":
@@ -66,6 +68,7 @@ func ParseSteps(content string) []Step {
 			cur.DoneWhen = strings.TrimSpace(trimmed[len(doneWhenPrefix):])
 		case strings.HasPrefix(trimmed, "```"):
 			inFence = true
+			fenceLen, fenceInfo = fenceMarker(trimmed)
 			fenceIndent = line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 			cur.Text += "\n" + trimmed
 		case isIndented(line):
@@ -120,6 +123,8 @@ func SkipStep(content string, index int) (string, bool) {
 	lines := strings.Split(content, "\n")
 	count := -1
 	inFence := false
+	fenceLen := 0
+	fenceInfo := ""
 	inItem := false
 	for i, line := range lines {
 		if !inFence {
@@ -142,7 +147,7 @@ func SkipStep(content string, index int) (string, bool) {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case inFence:
-			if strings.HasPrefix(trimmed, "```") {
+			if closesFence(trimmed, fenceLen, fenceInfo) {
 				inFence = false
 			}
 		case trimmed == "":
@@ -150,6 +155,7 @@ func SkipStep(content string, index int) (string, bool) {
 		case hasFoldPrefix(trimmed, purposePrefix), hasFoldPrefix(trimmed, doneWhenPrefix):
 		case strings.HasPrefix(trimmed, "```"):
 			inFence = true
+			fenceLen, fenceInfo = fenceMarker(trimmed)
 		case isIndented(line):
 		default:
 			inItem = false
@@ -250,6 +256,34 @@ func checkboxItem(line string) (Step, bool) {
 		return Step{}, false
 	}
 	return Step{Text: strings.TrimSpace(rest[3:]), Completed: completed}, true
+}
+
+// fenceMarker returns the length of the backtick run that opens the fence in
+// trimmed and the info string following it. trimmed is known to start with at
+// least three backticks.
+func fenceMarker(trimmed string) (int, string) {
+	n := 0
+	for n < len(trimmed) && trimmed[n] == '`' {
+		n++
+	}
+	return n, strings.TrimSpace(trimmed[n:])
+}
+
+// closesFence reports whether trimmed closes a backtick fence opened with a
+// run of openLen backticks and info string openInfo. A closing fence must be
+// at least as long as the opener and carry an empty or matching info string,
+// so shorter nested fences or other languages inside the block stay part of
+// the code.
+func closesFence(trimmed string, openLen int, openInfo string) bool {
+	n := 0
+	for n < len(trimmed) && trimmed[n] == '`' {
+		n++
+	}
+	if n < openLen {
+		return false
+	}
+	rest := strings.TrimSpace(trimmed[n:])
+	return rest == "" || rest == openInfo
 }
 
 // hasFoldPrefix reports whether s starts with prefix, ignoring case.

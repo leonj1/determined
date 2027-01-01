@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"determined/src/services"
@@ -95,6 +96,59 @@ func TestParseSteps(t *testing.T) {
 				Text: "Add the function:\n```js\nfunction f() {\n  if (x) {\n" +
 					"    return 1;\n  }\n}\n```",
 				DoneWhen: "it renders indented.",
+			}},
+		},
+		{
+			name: "nested shorter backtick fence stays inside the block",
+			in: "- [ ] Step with a code block:\n" +
+				"  ````markdown\n" +
+				"  ```go\n" +
+				"  func foo() {}\n" +
+				"  ```\n" +
+				"  ````\n" +
+				"  Done when: nested fences survive.\n",
+			want: []services.Step{{
+				Text:     "Step with a code block:\n````markdown\n```go\nfunc foo() {}\n```\n````",
+				DoneWhen: "nested fences survive.",
+			}},
+		},
+		{
+			name: "shorter or mismatched closing fence does not end the block",
+			in: "- [ ] Step:\n" +
+				"  ```go\n" +
+				"  ```js\n" +
+				"  still code\n" +
+				"  ```\n" +
+				"  Done when: real close found.\n",
+			want: []services.Step{{
+				Text:     "Step:\n```go\n```js\nstill code\n```",
+				DoneWhen: "real close found.",
+			}},
+		},
+		{
+			name: "fenced checkbox inside a nested fence is not parsed as a step",
+			in: "- [ ] Step with an example:\n" +
+				"  ````markdown\n" +
+				"  ```\n" +
+				"  - [ ] not a real step\n" +
+				"  ```\n" +
+				"  ````\n" +
+				"  Done when: only one step.\n",
+			want: []services.Step{{
+				Text:     "Step with an example:\n````markdown\n```\n- [ ] not a real step\n```\n````",
+				DoneWhen: "only one step.",
+			}},
+		},
+		{
+			name: "closing fence with the opening info string ends the block",
+			in: "- [ ] Step:\n" +
+				"  ```go\n" +
+				"  code\n" +
+				"  ```go\n" +
+				"  Done when: matched close works.\n",
+			want: []services.Step{{
+				Text:     "Step:\n```go\ncode\n```go",
+				DoneWhen: "matched close works.",
 			}},
 		},
 		{
@@ -245,5 +299,24 @@ func TestAllStepsComplete(t *testing.T) {
 				t.Fatalf("AllStepsComplete(%#v) = %v, want %v", c.steps, got, c.want)
 			}
 		})
+	}
+}
+
+func TestSkipStepIgnoresCheckboxesInsideNestedFence(t *testing.T) {
+	in := "- [x] First.\n" +
+		"- [ ] Second:\n" +
+		"  ````markdown\n" +
+		"  ```\n" +
+		"  - [ ] fenced checkbox\n" +
+		"  ```\n" +
+		"  ````\n" +
+		"- [ ] Third.\n"
+	want := strings.Replace(in, "- [ ] Third.", "- [x] Third.", 1)
+	got, ok := services.SkipStep(in, 2)
+	if !ok {
+		t.Fatalf("SkipStep(...) = %q, false; want true", got)
+	}
+	if got != want {
+		t.Fatalf("SkipStep(...) = %q, want %q", got, want)
 	}
 }
