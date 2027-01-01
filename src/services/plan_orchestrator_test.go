@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"determined/src/clients"
 	"determined/src/models"
 	"determined/src/services"
 )
@@ -744,6 +745,49 @@ func TestUserCanReviewExistingPlanThroughAnInterview(t *testing.T) {
 	}
 	if fs.Exists("REVIEW_QUESTIONS.md") || fs.Exists("REFINEMENTS.md") {
 		t.Fatal("expected transient review files to be cleared after review passes")
+	}
+}
+
+func TestReviewChoicePromptShowsOptionsAndRecordsOnlyOfferedAnswer(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", "existing plan")
+	fs.Write("STEPS.md", "existing steps")
+	fs.Write("TESTS.md", validTestsDoc)
+	fs.Write("REVIEW_QUESTIONS.md", "1. Which currency should the budget use?\n"+
+		"   - US dollars — report amounts in USD\n"+
+		"   - Euros — report amounts in EUR\n"+
+		"   - Use sensible defaults — let the planner choose\n")
+	var terminal strings.Builder
+	prompter := clients.NewStdinPrompter(&terminal, strings.NewReader("Canadian dollars\nEuros\n"))
+	runner := &fakeRunner{script: func(_ int, _ io.Writer) error {
+		fs.Write("REFINEMENTS.md", "NONE")
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(
+		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, reviewConfig(),
+	)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReviewed {
+		t.Fatalf("expected a reviewed plan, got %v", outcome)
+	}
+	output := terminal.String()
+	for _, want := range []string{
+		"US dollars — report amounts in USD",
+		"Euros — report amounts in EUR",
+		"Use sensible defaults — let the planner choose",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("expected the terminal to show choice %q, got:\n%s", want, output)
+		}
+	}
+	answers := fs.data["REVIEW_ANSWERS.md"]
+	if !strings.Contains(answers, "Euros") {
+		t.Fatalf("expected the selected choice in REVIEW_ANSWERS.md, got:\n%s", answers)
+	}
+	if strings.Contains(answers, "Canadian dollars") {
+		t.Fatalf("expected the unlisted answer to be rejected, got:\n%s", answers)
 	}
 }
 
