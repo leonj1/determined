@@ -1271,13 +1271,42 @@
     };
   }
 
+  // Removes fenced code content so metadata examples inside fences are never
+  // mistaken for real document metadata. Fence handling follows CommonMark:
+  // up to three leading spaces and a run of at least three backticks or tildes,
+  // closed by a matching run at least as long.
+  function stripFencedBlocks(text) {
+    const kept = [];
+    let fenceChar = "";
+    let fenceLength = 0;
+    for (const line of String(text || "").split("\n")) {
+      if (!fenceLength) {
+        const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+        const info = open ? line.slice(open[0].length) : "";
+        if (open && !(open[1][0] === "`" && info.includes("`"))) {
+          fenceChar = open[1][0];
+          fenceLength = open[1].length;
+          continue;
+        }
+        kept.push(line);
+        continue;
+      }
+      const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLength) {
+        fenceLength = 0;
+      }
+    }
+    return kept.join("\n");
+  }
+
   // Each test carries an "**Alignment:**" verdict judging it against the plan's
   // functional goal, and — for anything short of aligned — an
   // "**Alignment note:**" explaining the shortfall. Returns the verdict class
   // and note so the card can be tinted green, yellow, or red.
   function alignmentOf(section) {
-    const verdict = ((section.match(/\*\*Alignment:\*\*\s*(aligned|partial|misaligned)/i) || [])[1] || "").toLowerCase();
-    const note = ((section.match(/\*\*Alignment note:\*\*\s*([^\n]+)/i) || [])[1] || "").trim();
+    const visible = stripFencedBlocks(section);
+    const verdict = ((visible.match(/\*\*Alignment:\*\*\s*(aligned|partial|misaligned)/i) || [])[1] || "").toLowerCase();
+    const note = ((visible.match(/\*\*Alignment note:\*\*\s*([^\n]+)/i) || [])[1] || "").trim();
     if (verdict === "aligned") return { state: "aligned", note: "" };
     if (verdict === "partial") return { state: "partial", note: note };
     if (verdict === "misaligned") return { state: "misaligned", note: note };
