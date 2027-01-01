@@ -53,6 +53,16 @@ type PlanStatusSource interface {
 	Subscribe() (<-chan models.PlanSessionStatus, func())
 }
 
+// ChangeStatusSource is an optional extension of PlanStatusSource implemented
+// by sources that can notify subscribers of status mutations without copying a
+// snapshot per subscriber. The channel is primed for the initial state and
+// coalesces bursts, so consumers pull Snapshot() when signalled. The real
+// implementation is services.PlanStatusService.
+type ChangeStatusSource interface {
+	PlanStatusSource
+	SubscribeChanges() (<-chan struct{}, func())
+}
+
 // LogSource supplies pull-based output batches and payload-free advance
 // signals. LogsSince serves the live tail; LogsBefore pages backwards through
 // the run's full persisted history.
@@ -373,12 +383,16 @@ func (s *PlanStatusServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 
-	snapshots, cancel := s.source.Subscribe()
-	defer cancel()
 	logUpdates, cancelLogs := s.subscribeLogOutput()
 	defer cancelLogs()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
+	if changes, ok := s.source.(ChangeStatusSource); ok {
+		streamDeltaEvents(r.Context(), w, flusher, heartbeat.C, changes, logUpdates)
+		return
+	}
+	snapshots, cancel := s.source.Subscribe()
+	defer cancel()
 	for nextStatusEvent(r.Context(), w, flusher, heartbeat.C, snapshots, logUpdates) {
 	}
 }
@@ -396,6 +410,50 @@ func nextStatusEvent(ctx context.Context, w http.ResponseWriter, flusher http.Fl
 			return false
 		}
 		return flushStatusEvent(flusher, writeEvent(w, snapshot))
+	case <-logUpdates:
+		return flushStatusEvent(flusher, writeLogSignal(w))
+	}
+}
+
+// streamDeltaEvents serves the SSE stream for sources that implement
+// ChangeStatusSource. It sends one full snapshot to a new subscriber and then a
+// compact delta containing only changed top-level fields for each mutation,
+// avoiding a full status copy and JSON marshal on every update.
+func streamDeltaEvents(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, heartbeat <-chan time.Time, source ChangeStatusSource, logUpdates <-chan struct{}) {
+	changes, cancel := source.SubscribeChanges()
+	defer cancel()
+	previous := source.Snapshot().WithoutLogBodies()
+	if !flushStatusEvent(flusher, writeEvent(w, previous)) {
+		return
+	}
+	version := uint64(0)
+	for nextDeltaEvent(ctx, w, flusher, heartbeat, changes, logUpdates, source, &previous, &version) {
+	}
+}
+
+func nextDeltaEvent(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, heartbeat <-chan time.Time, changes <-chan struct{}, logUpdates <-chan struct{}, source ChangeStatusSource, previous *models.PlanSessionStatus, version *uint64) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-heartbeat:
+		fmt.Fprint(w, ": keepalive\n\n") //nolint:errcheck
+		flusher.Flush()
+		return true
+	case _, open := <-changes:
+		if !open {
+			return false
+		}
+		current := source.Snapshot().WithoutLogBodies()
+		delta := models.PlanSessionStatusChanges(*previous, current)
+		*previous = current
+		if delta == nil {
+			return true
+		}
+		*version = *version + 1
+		return flushStatusEvent(flusher, writeDeltaEvent(w, models.PlanStatusDelta{
+			Version: *version,
+			Changes: delta,
+		}))
 	case <-logUpdates:
 		return flushStatusEvent(flusher, writeLogSignal(w))
 	}
@@ -773,6 +831,15 @@ func (s *PlanStatusServer) forgetConnection(connection *WebSocketConn) {
 
 func writeEvent(w http.ResponseWriter, snapshot models.PlanSessionStatus) error {
 	payload, err := json.Marshal(snapshot.WithoutLogBodies())
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "data: %s\n\n", payload)
+	return err
+}
+
+func writeDeltaEvent(w http.ResponseWriter, delta models.PlanStatusDelta) error {
+	payload, err := json.Marshal(delta)
 	if err != nil {
 		return err
 	}

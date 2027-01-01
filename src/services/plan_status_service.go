@@ -21,12 +21,13 @@ type PlanStatusService struct {
 	logs    LogBuffer
 	history LogHistory
 
-	mu          sync.Mutex
-	historyErr  error
-	status      models.PlanSessionStatus
-	subscribers []chan models.PlanSessionStatus
-	annotations chan struct{}
-	implement   chan struct{}
+	mu                sync.Mutex
+	historyErr        error
+	status            models.PlanSessionStatus
+	subscribers       []chan models.PlanSessionStatus
+	changeSubscribers []chan struct{}
+	annotations       chan struct{}
+	implement         chan struct{}
 
 	// taskCancel kills the tool invocation currently running, and taskAction
 	// records the page's verdict on it (skip or stop) for the orchestrator to
@@ -100,6 +101,32 @@ func (s *PlanStatusService) unsubscribe(ch chan models.PlanSessionStatus) {
 	for i, existing := range s.subscribers {
 		if existing == ch {
 			s.subscribers = append(s.subscribers[:i], s.subscribers[i+1:]...)
+			return
+		}
+	}
+}
+
+// SubscribeChanges registers a payload-free change channel primed so a new
+// subscriber's first receive reflects the current state. Bursts coalesce into
+// one pending signal; consumers pull Snapshot() when signalled instead of
+// receiving a full struct copy on every mutation. The status server prefers
+// this over Subscribe so an update never copies the whole session state into
+// each subscriber's channel.
+func (s *PlanStatusService) SubscribeChanges() (<-chan struct{}, func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch := make(chan struct{}, 1)
+	ch <- struct{}{}
+	s.changeSubscribers = append(s.changeSubscribers, ch)
+	return ch, func() { s.unsubscribeChanges(ch) }
+}
+
+func (s *PlanStatusService) unsubscribeChanges(ch chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, existing := range s.changeSubscribers {
+		if existing == ch {
+			s.changeSubscribers = append(s.changeSubscribers[:i], s.changeSubscribers[i+1:]...)
 			return
 		}
 	}
@@ -708,6 +735,12 @@ func (s *PlanStatusService) update(apply func(models.PlanSessionStatus) models.P
 		select {
 		case ch <- s.status:
 		default: // drop for slow subscribers; a later snapshot supersedes this one
+		}
+	}
+	for _, ch := range s.changeSubscribers {
+		select {
+		case ch <- struct{}{}:
+		default: // already signalled; the next pull sees the latest state
 		}
 	}
 }

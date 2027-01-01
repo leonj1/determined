@@ -138,7 +138,7 @@ function createFakeGlobals(document, window, historyCalls) {
   return {
     Diff2Html: { html: () => "DIFF2HTML_MARKER" },
     EventSource: class {
-      constructor() { this.onmessage = null; this.onerror = null; this.listeners = {}; }
+      constructor() { this.onmessage = null; this.onerror = null; this.listeners = {}; globalThis.eventSource = this; }
       addEventListener(name, listener) { this.listeners[name] = listener; }
     },
     console,
@@ -745,4 +745,25 @@ test("a raw <script> snippet renders escaped and never executes", () => {
   const html = browser.run("markdownToHtml(\"<script>alert(1)</script>\")");
   assert(html.includes("&lt;script&gt;"));
   assert(!html.includes("<script>"));
+});
+
+test("delta status events merge onto the last full snapshot", () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    eventSource.onmessage({ data: JSON.stringify({
+      git: { remote: "https://github.com/leonj1/determined.git", branch: "master" },
+      tool: { name: "claude", model: "opus" }, phase: "running",
+      goal: "old goal", plan: "", assumptions: "", demo: "", tests: "",
+      taskSteps: [], log: [], steps: [], pendingAnnotations: [],
+      execLog: [], execPhase: "", explainPhase: "", quizPhase: "",
+    }) });
+    eventSource.onmessage({ data: JSON.stringify({
+      version: 2,
+      changes: { goal: "new goal", plan: "# Plan" },
+    }) });
+  `);
+  assert.equal(browser.run("latestStatus.goal"), "new goal");
+  assert.equal(browser.run("latestStatus.plan"), "# Plan");
+  assert.equal(browser.run("latestStatus.tool.name"), "claude");
+  assert.equal(browser.registry.get("goal").textContent, "new goal");
 });
