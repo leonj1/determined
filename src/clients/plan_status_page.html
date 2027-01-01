@@ -1688,6 +1688,9 @@
     if (phase !== "succeeded") {
       showQuizPhase(state, phase);
       el("quiz-card").replaceChildren();
+      // The card is empty now, so forget the last payload: a later success
+      // with identical questions must still render a fresh attempt.
+      quizAttempt = { payload: "", questions: [], questionIndex: 0, answers: [], results: false };
       return;
     }
     state.style.display = "none";
