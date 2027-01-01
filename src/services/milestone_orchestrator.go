@@ -50,6 +50,11 @@ func (o *MilestoneOrchestrator) Run(ctx context.Context) models.Outcome {
 	if !ok {
 		return outcome
 	}
+	if !AllVerified(state) {
+		if err := o.files.Remove(o.cfg.StopFile); err != nil {
+			return models.OutcomeDroidFailed
+		}
+	}
 	for !AllVerified(state) {
 		outcome = o.runCurrent(ctx, &doc, &state)
 		if outcome != models.OutcomeStopped {
