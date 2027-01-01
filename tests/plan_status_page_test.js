@@ -559,6 +559,25 @@ test("failed execution restores Implement without allowing successful or running
   assert.equal(visible(""), true);
 });
 
+test("the demo frame forbids scripts in both the iframe sandbox and the injected CSP", () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.demoSrcdoc = isolatedDemoDocument(
+      "<!doctype html><script>alert(1)</script><p>Try it</p>");
+  `);
+  const srcdoc = browser.run(`demoSrcdoc`);
+  assert.match(srcdoc, /default-src 'none'/);
+  assert.match(srcdoc, /style-src 'unsafe-inline'/);
+  assert(!/script-src/i.test(srcdoc), "demo CSP must not declare a script-src policy: " + srcdoc);
+  assert(!/allow-scripts/i.test(page.match(/<iframe[^>]*\bid="demo-frame"[^>]*>/i)[0]),
+    "demo iframe sandbox must not allow scripts");
+  const iframeTag = page.match(/<iframe[^>]*\bid="demo-frame"[^>]*>/i);
+  assert(iframeTag, "page must contain the demo iframe");
+  const sandbox = iframeTag[0].match(/\bsandbox="([^"]*)"/);
+  assert(sandbox, "demo iframe must carry an explicit sandbox attribute");
+  assert.equal(sandbox[1].trim(), "", "demo iframe sandbox must permit no capabilities");
+});
+
 test("the Plan tab renders a generated demo in a network-isolated frame", () => {
   const browser = createPageEnvironment();
   browser.run(`renderDemo("<!doctype html><button>Try it</button>")`);
