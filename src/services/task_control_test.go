@@ -201,6 +201,60 @@ func TestSkipWaivesAReviewerInvocation(t *testing.T) {
 	}
 }
 
+func TestPlanningStopDuringDemoEndsTheSession(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", withSize("# PLAN\n\n## Review profile\n\n"+
+		"**Task type:** UI\n**Risk tags:** none\n**Reviews required:** none\n", "small"))
+	fs.Write("STEPS.md", "- [ ] add the toggle\n")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 1
+	cfg.DemoFile = "DEMO.html"
+	cfg.DemoInvocation = models.Invocation{Binary: "claude", Args: []string{"-p", "demo"}}
+	var control *services.PlanStatusService
+	runner := &controlRunner{}
+	runner.script = func(call int, ctx context.Context) error {
+		switch runner.prompt(call) {
+		case "assess":
+			fs.Write("REFINEMENTS.md", "NONE")
+			return nil
+		case "demo":
+			return abortAs(control.RequestStopRun, t)(ctx)
+		default:
+			t.Fatalf("unexpected invocation %q", runner.prompt(call))
+			return nil
+		}
+	}
+	control = services.NewPlanStatusService(
+		&fakeClock{now: time.Now()}, models.GitContext{}, models.ToolIdentity{},
+		services.NewCircularLogBuffer(20))
+	o := services.NewPlanOrchestrator(
+		runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg,
+	).WithStatusReporter(control).WithTaskControl(control)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeUserStopped {
+		t.Fatalf("outcome = %v, want %v", outcome, models.OutcomeUserStopped)
+	}
+	if outcome.ExitCode() == 0 {
+		t.Fatalf("exit code = %d, want non-zero for a stopped run", outcome.ExitCode())
+	}
+	if runner.calls != 2 {
+		t.Fatalf("runner calls = %d, want assessment then demo", runner.calls)
+	}
+	if got := runner.prompt(2); got != "demo" {
+		t.Fatalf("second invocation = %q, want the UI demo", got)
+	}
+	snapshot := control.Snapshot()
+	if snapshot.Phase != models.PlanPhaseFailed {
+		t.Fatalf("phase = %q, want %q after Stop during demo", snapshot.Phase, models.PlanPhaseFailed)
+	}
+	if snapshot.TaskControlAvailable {
+		t.Fatal("task control must not stay advertised after the stopped demo")
+	}
+}
+
 func TestPlanningStopFromThePageEndsTheSession(t *testing.T) {
 	fs := newFakeFileStore()
 	var control *services.PlanStatusService
