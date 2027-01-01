@@ -1702,3 +1702,66 @@ func TestRunAbortsWhenStepsFileVanishesMidRun(t *testing.T) {
 		t.Fatalf("expected the loop to abort once STEPS.md is unreadable, got %d runs", runner.calls)
 	}
 }
+
+func TestDocumentationCheckpointStagesOnlyDocumentationChanges(t *testing.T) {
+	cfg := config(0)
+	cfg.GitCheckpoint = true
+	fs := plannedFileStore("- [ ] 1. Write invoice.\n  Done when: invoice exists.\n")
+	fs.Write(".git", "")
+	fs.Write("README.md", "# App\n\nOld docs.\n")
+	fs.Write("local.txt", "original local\n")
+	statusCalls := 0
+	runner := &fakeRunner{}
+	runner.script = func(call int, out io.Writer) error {
+		inv := runner.invocations[call-1]
+		if inv.Binary == "git" {
+			if len(inv.Args) > 0 && inv.Args[0] == "status" {
+				statusCalls++
+				if statusCalls == 1 {
+					io.WriteString(out, " M local.txt\x00")
+				} else {
+					io.WriteString(out, " M local.txt\x00 M README.md\x00")
+				}
+			}
+			return nil
+		}
+		prompt := inv.Args[1]
+		switch {
+		case strings.Contains(prompt, "Work on exactly this step"):
+			fs.Write("STEPS.md", "- [x] 1. Write invoice.\n  Done when: invoice exists.\n")
+		case strings.Contains(prompt, "Audit whether the implementation"):
+			fs.Write("local.txt", "local edit\n")
+			io.WriteString(out, "VERDICT: SATISFIED\n")
+		case strings.Contains(prompt, "Update the project's existing documentation"):
+			fs.Write("README.md", "# App\n\nUpdated docs.\n")
+		}
+		return nil
+	}
+	o := services.NewOrchestrator(runner, fs, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeStopped {
+		t.Fatalf("expected a clean completion, got %v", outcome)
+	}
+	git := runner.gitInvocations()
+	want := []string{
+		"add -A",
+		"commit -m determined: step 1: 1. Write invoice.",
+		"status --porcelain=v1 -z --untracked-files=all",
+		"status --porcelain=v1 -z --untracked-files=all",
+		"add -A -- README.md",
+		"commit -m determined: update project documentation",
+	}
+	if len(git) != len(want) {
+		t.Fatalf("git invocations = %d, want %d", len(git), len(want))
+	}
+	for i, args := range want {
+		if got := strings.Join(git[i].Args, " "); got != args {
+			t.Fatalf("git invocation %d = %q, want %q", i+1, got, args)
+		}
+	}
+	if local, err := fs.Read("local.txt"); err != nil || local != "local edit\n" {
+		t.Fatalf("unrelated local edit = %q (err %v), want it preserved", local, err)
+	}
+}
