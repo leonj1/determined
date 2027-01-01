@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -119,8 +120,13 @@ func (c *ChatClient) connect(ctx context.Context) (models.ChatConnection, error)
 	if err != nil {
 		return nil, err
 	}
-	address := models.ChatURL(fmt.Sprintf("ws://localhost:%d/chat", link.Port))
-	connection, err := c.connector.Connect(ctx, address)
+	target := url.URL{Scheme: "ws", Host: fmt.Sprintf("localhost:%d", link.Port), Path: "/chat"}
+	if link.Token != "" {
+		query := target.Query()
+		query.Set("token", link.Token)
+		target.RawQuery = query.Encode()
+	}
+	connection, err := c.connector.Connect(ctx, models.ChatURL(target.String()))
 	if err != nil {
 		return nil, fmt.Errorf("connect to chat: %w", err)
 	}

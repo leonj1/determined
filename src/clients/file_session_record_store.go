@@ -44,7 +44,8 @@ func (s FileSessionRecordStore) Load() (models.SessionRecord, error) {
 	return record, nil
 }
 
-// Save writes the record, creating the containing directory if needed.
+// Save writes the record, creating the containing directory if needed. The
+// record carries the session credential, so the file stays owner-only.
 func (s FileSessionRecordStore) Save(record models.SessionRecord) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
@@ -53,7 +54,10 @@ func (s FileSessionRecordStore) Save(record models.SessionRecord) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, raw, 0o644)
+	if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(s.path, 0o600)
 }
 
 // Clear removes the record. A missing file is not an error.

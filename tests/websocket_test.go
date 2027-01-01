@@ -27,11 +27,12 @@ func rawWebSocket(t *testing.T, serverURL string) (net.Conn, *bufio.Reader) {
 	if err != nil {
 		t.Fatalf("parse server URL: %v", err)
 	}
+	token := pageTokenAtURL(t, serverURL)
 	connection, err := net.DialTimeout("tcp", target.Host, 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial raw websocket: %v", err)
 	}
-	request := fmt.Sprintf("GET /chat HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", target.Host)
+	request := fmt.Sprintf("GET /chat HTTP/1.1\r\nHost: %s\r\n%s: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", target.Host, clients.StatusSessionTokenHeader, token)
 	if _, err := io.WriteString(connection, request); err != nil {
 		t.Fatalf("write raw handshake: %v", err)
 	}

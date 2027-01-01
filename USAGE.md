@@ -36,6 +36,12 @@ default bind, requests must carry a local `Host` header
 rejected with `403` to defeat DNS rebinding. Curl against `localhost` sends a
 local `Host` automatically.
 
+Every read and control endpoint (`/events`, `/logs`, `/chat`, `/chat/ask`,
+and the page's POST actions) requires the per-session token regardless of bind
+host. The token is embedded in the served page (`session-token` meta tag);
+browser fetches send it in `X-Session-Token`, `EventSource` appends `?token=`,
+and `determined -chat` obtains it from the verified session record.
+
 ## CLI modes
 
 One-shot mode sends one request, prints the human-readable answer, closes, and
@@ -72,10 +78,11 @@ with `-plan`, `-exec`, `-review-plan`, `-criteria`, or `-interactive`.
 Connect to `ws://localhost:<port>/chat` using RFC 6455. Messages are
 unfragmented JSON text frames. Client frames must be masked. Frames over 1 MiB
 close with code `1009`; fragmented or binary frames close with `1003`.
-Ping/pong and a normal close handshake are supported. Under the default
-loopback bind the upgrade rejects a non-local `Origin` header; an absent
-`Origin` (the CLI dialer, curl) is accepted, so cross-site browser pages are
-blocked without affecting non-browser clients.
+Ping/pong and a normal close handshake are supported. Every upgrade requires
+the session token in `X-Session-Token` or the `?token=` query parameter, and
+under the default loopback bind the upgrade rejects a non-local `Origin`
+header; an absent `Origin` (the CLI dialer, curl) is accepted, so cross-site
+browser pages are blocked without affecting non-browser clients.
 
 Client request:
 
@@ -150,10 +157,17 @@ Sample response:
 {"type":"reply","text":"The session is execution running after 2m0s; 3 of 5 steps are complete.","data":{"intent":"status","phase":"execution running","elapsedSeconds":120,"progress":{"done":3,"total":5}}}
 ```
 
-Follow the existing full-snapshot SSE feed:
+Follow the existing full-snapshot SSE feed (EventSource uses the equivalent
+`?token=$TOKEN` URL):
 
 ```bash
-curl -N http://localhost:63431/events
+curl -N -H "X-Session-Token: $TOKEN" http://localhost:63431/events
+```
+
+Fetch log output with the same token:
+
+```bash
+curl -s -H "X-Session-Token: $TOKEN" "http://localhost:63431/logs?since=0"
 ```
 
 Sample event:
@@ -167,6 +181,7 @@ timeout is expected because a successful upgrade keeps the socket open):
 
 ```bash
 curl -i --http1.1 --max-time 1 \
+  -H "X-Session-Token: $TOKEN" \
   -H 'Connection: Upgrade' \
   -H 'Upgrade: websocket' \
   -H 'Sec-WebSocket-Version: 13' \

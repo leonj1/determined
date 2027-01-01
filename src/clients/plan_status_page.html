@@ -699,8 +699,9 @@
   "use strict";
   const el = (id) => document.getElementById(id);
   // The server injects a per-session token into the meta tag above; every
-  // state-changing POST must carry it, so a cross-site page — which cannot
-  // read this document — cannot forge those requests.
+  // status, log, chat, and state-changing request must carry it, so a
+  // cross-site page — which cannot read this document — cannot read session
+  // output or forge those requests.
   const sessionToken = document.querySelector('meta[name="session-token"]').content;
   const sessionHeaders = { "X-Session-Token": sessionToken };
   let quizAttempt = { payload: "", questions: [], questionIndex: 0, answers: [], results: false };
@@ -2035,7 +2036,7 @@
   async function fetchOneLogBatch() {
     try {
       const cursor = logTailing ? logCursor : logLatest;
-      const response = await fetch("/logs?since=" + cursor);
+      const response = await fetch("/logs?since=" + cursor, { headers: sessionHeaders });
       if (!response.ok) return false;
       const batch = await response.json();
       logLatest = batch.latestSeq;
@@ -2071,7 +2072,7 @@
     if (logBackFetchRunning || oldest <= 1) return;
     logBackFetchRunning = true;
     try {
-      const response = await fetch("/logs?before=" + oldest);
+      const response = await fetch("/logs?before=" + oldest, { headers: sessionHeaders });
       if (!response.ok) return;
       const batch = await response.json();
       if (!(batch.lines || []).length) return;
@@ -2517,7 +2518,7 @@
       fmtTime(status.startedAt) + " · " + fmtDuration(status.startedAt, status.endedAt);
   }
 
-  const events = new EventSource("/events");
+  const events = new EventSource("/events?token=" + encodeURIComponent(sessionToken));
   events.onmessage = (event) => {
     el("disconnected").classList.remove("on");
     render(JSON.parse(event.data));

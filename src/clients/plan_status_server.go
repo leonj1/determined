@@ -29,11 +29,14 @@ const (
 	statusServerIdleTimeout                           = 60 * time.Second
 	statusLogBatchSize            models.LogBatchSize = 200
 	statusLogBackBatchSize        models.LogBatchSize = 10
-	// StatusSessionTokenHeader carries the per-session credential on
-	// state-changing requests. The served page reads the token from its
-	// session-token meta tag and sends it here; cross-site pages cannot read
-	// that page, so they cannot present the token.
+	// StatusSessionTokenHeader carries the per-session credential on every
+	// status, log, chat, and state-changing request. The served page reads the
+	// token from its session-token meta tag and sends it here; cross-site pages
+	// cannot read that page, so they cannot present the token.
 	StatusSessionTokenHeader = "X-Session-Token"
+	// StatusSessionTokenQueryParam carries the same credential on browser GETs
+	// that cannot set headers, such as the EventSource /events stream.
+	StatusSessionTokenQueryParam = "token"
 	// statusSessionTokenPlaceholder is replaced with the live token when the
 	// embedded page is served.
 	statusSessionTokenPlaceholder = "{{SESSION_TOKEN}}"
@@ -217,8 +220,9 @@ func newSessionToken() (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// SessionToken returns the per-session credential required on state-changing
-// endpoints. Valid only after Start; the served page embeds it.
+// SessionToken returns the per-session credential required on every status,
+// log, chat, and state-changing endpoint. Valid only after Start; the served
+// page embeds it.
 func (s *PlanStatusServer) SessionToken() string {
 	return s.token
 }
@@ -280,10 +284,15 @@ func (s *PlanStatusServer) allowedOrigin(origin string) bool {
 	return s.allowedHost(parsed.Host)
 }
 
-// authorized admits requests presenting the per-session token; everything else
-// — including requests arriving before Start assigned one — is refused.
+// authorized admits requests presenting the per-session token in the header
+// or, for browser APIs such as EventSource that cannot set headers, the query
+// parameter; everything else — including requests arriving before Start
+// assigned a token — is refused.
 func (s *PlanStatusServer) authorized(w http.ResponseWriter, r *http.Request) bool {
 	presented := r.Header.Get(StatusSessionTokenHeader)
+	if presented == "" {
+		presented = r.URL.Query().Get(StatusSessionTokenQueryParam)
+	}
 	if s.token != "" && subtle.ConstantTimeCompare([]byte(presented), []byte(s.token)) == 1 {
 		return true
 	}
@@ -362,6 +371,13 @@ func (s *PlanStatusServer) servePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *PlanStatusServer) serveEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(w, r) {
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -419,6 +435,9 @@ func (s *PlanStatusServer) subscribeLogOutput() (<-chan struct{}, func()) {
 func (s *PlanStatusServer) serveLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(w, r) {
 		return
 	}
 	if s.logs == nil {
@@ -620,6 +639,13 @@ func (s *PlanStatusServer) serveTaskAction(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *PlanStatusServer) serveChat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(w, r) {
+		return
+	}
 	if s.chat == nil {
 		http.Error(w, "chat unavailable", http.StatusServiceUnavailable)
 		return

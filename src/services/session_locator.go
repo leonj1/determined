@@ -63,7 +63,7 @@ func (l SessionLocator) Locate() (models.SessionLink, error) {
 	if !l.pages.Serving(record.URLFor()) {
 		return l.discard()
 	}
-	return models.SessionLink{URL: record.URLFor(), PID: record.PID, Port: record.Port}, nil
+	return models.SessionLink{URL: record.URLFor(), PID: record.PID, Port: record.Port, Token: record.Token}, nil
 }
 
 // Remember records a newly started session so a later -link call can find it.

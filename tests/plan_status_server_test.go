@@ -132,7 +132,7 @@ func TestPlanStatusServerContract(t *testing.T) {
 
 	assertPageServed(t, url)
 	assertDiffAssetsServed(t, url)
-	assertEventStream(t, url, source)
+	assertEventStream(t, server, source)
 }
 
 func assertPageServed(t *testing.T, url string) {
@@ -151,7 +151,7 @@ func assertPageServed(t *testing.T, url string) {
 	}
 	page := string(body)
 	for _, marker := range []string{
-		"determined — planning", "EventSource", "banner",
+		"determined — planning", "EventSource", "/events?token=", "banner",
 		`id="active-task"`, `id="active-task-message"`, `id="active-task-elapsed"`,
 		"const active = activeActivity(activitySteps, activityIsRunning(status));",
 		"renderActiveTask(active)", "renderActivity(activitySteps, active, !!status.taskControlAvailable)",
@@ -259,11 +259,11 @@ func assertAssetServed(t *testing.T, url string, asset assetExpectation) {
 	}
 }
 
-func assertEventStream(t *testing.T, url string, source *fakePlanStatusSource) {
+func assertEventStream(t *testing.T, server *clients.PlanStatusServer, source *fakePlanStatusSource) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL()+"events?token="+server.SessionToken(), nil)
 	if err != nil {
 		t.Fatalf("build events request: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestPlanStatusServerLetsBrowserFetchSequencedLogBatch(t *testing.T) {
 	}
 	defer shutdown(t, server)
 
-	resp, err := http.Get(server.URL() + "logs?since=5")
+	resp, err := getWithToken(t, server, "logs?since=5")
 	if err != nil {
 		t.Fatalf("fetch logs: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestPlanStatusServerPagesBackwardsThroughLogHistory(t *testing.T) {
 	}
 	defer shutdown(t, server)
 
-	resp, err := http.Get(server.URL() + "logs?before=5")
+	resp, err := getWithToken(t, server, "logs?before=5")
 	if err != nil {
 		t.Fatalf("fetch logs: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestPlanStatusServerRejectsInvalidBackwardsCursors(t *testing.T) {
 	defer shutdown(t, server)
 
 	for _, cursor := range []string{"0", "not-a-sequence"} {
-		resp, err := http.Get(server.URL() + "logs?before=" + cursor)
+		resp, err := getWithToken(t, server, "logs?before="+cursor)
 		if err != nil {
 			t.Fatalf("fetch logs before %q: %v", cursor, err)
 		}
@@ -442,7 +442,7 @@ func TestPlanStatusServerReportsLogHistoryFailure(t *testing.T) {
 	}
 	defer shutdown(t, server)
 
-	resp, err := http.Get(server.URL() + "logs?before=5")
+	resp, err := getWithToken(t, server, "logs?before=5")
 	if err != nil {
 		t.Fatalf("fetch logs: %v", err)
 	}
@@ -466,7 +466,7 @@ func TestPlanStatusServerRejectsInvalidLogCursor(t *testing.T) {
 	}
 	defer shutdown(t, server)
 
-	resp, err := http.Get(server.URL() + "logs?since=not-a-sequence")
+	resp, err := getWithToken(t, server, "logs?since=not-a-sequence")
 	if err != nil {
 		t.Fatalf("fetch logs: %v", err)
 	}
@@ -505,6 +505,20 @@ func postWithToken(t *testing.T, server *clients.PlanStatusServer, path, body st
 		t.Fatalf("post %s: %v", path, err)
 	}
 	resp.Body.Close()
+	return resp
+}
+
+func getWithToken(t *testing.T, server *clients.PlanStatusServer, path string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, server.URL()+path, nil)
+	if err != nil {
+		t.Fatalf("build get %s: %v", path, err)
+	}
+	req.Header.Set(clients.StatusSessionTokenHeader, server.SessionToken())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("get %s: %v", path, err)
+	}
 	return resp
 }
 
