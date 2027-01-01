@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -167,7 +168,8 @@ func intentFor(text string) (models.ChatIntent, bool) {
 
 func containsAny(text string, words []string) bool {
 	for _, word := range words {
-		if strings.Contains(text, word) {
+		pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
+		if pattern.MatchString(text) {
 			return true
 		}
 	}
