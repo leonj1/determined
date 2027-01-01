@@ -289,7 +289,7 @@ command form with the prompt built for that iteration:
 | `droid` (default) | `droid exec "<prompt>" --auto high [--model <model>]`                  |
 | `pi`              | `pi -p "<prompt>"`                                                     |
 | `claude`          | `claude -p "<prompt>" --permission-mode acceptEdits [--model <model>]` |
-| `grok`            | `grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json [--model <model>]` |
+| `grok`            | `grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format plain [--model <model>]` |
 
 `--model` is optional and applies to planning, plan review, criteria capture,
 and interactive planning as well as execution. Set `--exec-model` to use a
@@ -307,7 +307,10 @@ edits only — not arbitrary shell commands (that would be `bypassPermissions`,
 which we deliberately avoid). Grok's `--always-approve` auto-approves tool
 executions, including shell commands, because that is the CLI's unattended
 flag. `--no-auto-update` skips Grok's background update checks so they cannot
-stall a scripted run. Authenticate Grok with `grok login` or `XAI_API_KEY`.
+stall a scripted run. `--output-format plain` keeps Grok's answer as contiguous
+text so the audit, tie-breaker, and specialist parsers can read markers such as
+`VERDICT: SATISFIED`; `streaming-json` splits that text across NDJSON chunks.
+Authenticate Grok with `grok login` or `XAI_API_KEY`.
 Either way, run `determined` in a directory you are prepared to have edited —
 ideally a clean git checkout, so every change is reviewable and revertible.
 

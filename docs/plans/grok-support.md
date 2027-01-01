@@ -23,7 +23,7 @@ ACP (`grok agent stdio`) is a JSON-RPC session protocol. Fitting it would requir
 ## Command shape
 
 ```
-grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json [--model <model>]
+grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format plain [--model <model>]
 ```
 
 | Flag | Why |
@@ -32,7 +32,7 @@ grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-fo
 | `--always-approve` | Unattended loop; equivalent purpose to droid `--auto high`. |
 | `--no-auto-update` | Docs require this in scripts/CI so update checks cannot stall a run. Placed after `-p` so the prompt stays at `Args[1]`. |
 | `--no-alt-screen` | Keep output inline for logs and the status page. |
-| `--output-format streaming-json` | Incremental events in per-iteration logs, analogous to Claude `stream-json`. Unknown event shapes still pass through the tracer. |
+| `--output-format plain` | Contiguous assistant text so verdict and finding parsers see markers such as `VERDICT: SATISFIED`. `streaming-json` splits that text across NDJSON chunks and is not traced by the status page. |
 | `--model` | Grok accepts `-m` / `--model`; `--model` matches droid and claude. |
 | `--cwd` omitted | The runner already inherits determined's working directory. |
 
