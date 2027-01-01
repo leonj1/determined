@@ -195,14 +195,27 @@ func main() {
 		}
 	}
 
+	var finishErr error
 	if outcome == models.OutcomeStopped {
-		if err := isolation.Finish(ctx, branch); err != nil {
-			fmt.Fprintf(os.Stderr, "determined: %v\n", err)
+		finishErr = isolation.Finish(ctx, branch)
+		if finishErr != nil {
+			fmt.Fprintf(os.Stderr, "determined: %v\n", finishErr)
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "\ndetermined: %s\n", outcome)
-	os.Exit(outcome.ExitCode())
+	status, exitCode := finalStatus(outcome, finishErr)
+	fmt.Fprintf(os.Stderr, "\ndetermined: %s\n", status)
+	os.Exit(exitCode)
+}
+
+// finalStatus resolves the terminal message and process exit code. A failed
+// final squash turns an otherwise clean run into a failure: its Git state was
+// preserved, but the run did not complete cleanly.
+func finalStatus(outcome models.Outcome, finishErr error) (string, int) {
+	if finishErr != nil {
+		return "failed (run commits were not squashed)", 1
+	}
+	return outcome.String(), outcome.ExitCode()
 }
 
 func rejectRemovedFlags(args []string) {

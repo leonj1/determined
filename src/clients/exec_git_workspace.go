@@ -37,12 +37,30 @@ func (ExecGitWorkspace) CreateBranch(ctx context.Context, name models.BranchName
 
 // Squash collapses every commit after base into one: a soft reset moves the
 // branch back to base while keeping the accumulated tree staged, and a single
-// commit records it under the given message.
+// commit records it under the given message. When the commit fails, the branch
+// is restored to its pre-squash tip and the index is left untouched.
 func (ExecGitWorkspace) Squash(ctx context.Context, base models.CommitSHA, message string) error {
+	tip, err := gitOutput(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
 	if err := gitRun(ctx, "reset", "--soft", string(base)); err != nil {
 		return err
 	}
-	return gitRun(ctx, "commit", "-m", message)
+	if err := gitRun(ctx, "commit", "-m", message); err != nil {
+		return restoreTip(ctx, tip, err)
+	}
+	return nil
+}
+
+// restoreTip moves the branch back to its pre-squash tip after a failed squash
+// commit, leaving the index untouched. The restore ignores cancellation so a
+// cancelled run cannot strand the branch at base.
+func restoreTip(ctx context.Context, tip string, cause error) error {
+	if err := gitRun(context.WithoutCancel(ctx), "reset", "--soft", tip); err != nil {
+		return fmt.Errorf("%w (restore branch to %s failed: %v)", cause, tip, err)
+	}
+	return cause
 }
 
 // gitOutput runs a git command and returns its trimmed stdout.
