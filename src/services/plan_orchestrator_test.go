@@ -990,6 +990,65 @@ func TestPlanRefinementAbortsWhenAssessorFails(t *testing.T) {
 	}
 }
 
+// An assessment interrupted mid-flight (Ctrl+C) must not leave a partial
+// REFINEMENTS.md behind for a later run or reader to mistake for findings.
+func TestInterruptedAssessmentClearsStaleRefinements(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", "the plan")
+	fs.Write("STEPS.md", "1. Build everything")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 3
+	cfg.MaxConsecutiveFailures = 3 // an interruption must stop, never retry
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := &fakeRunner{script: func(_ int, _ io.Writer) error {
+		fs.Write("REFINEMENTS.md", "- Step 1 is too large")
+		cancel()
+		return ctx.Err()
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(ctx)
+
+	if outcome != models.OutcomeInterrupted {
+		t.Fatalf("expected an interrupted run, got %v", outcome)
+	}
+	if runner.calls != 1 || runner.prompt(1) != "assess" {
+		t.Fatalf("expected the assessment to run once, invocations %v", runner.invocations)
+	}
+	if fs.Exists("REFINEMENTS.md") {
+		t.Fatalf("stale REFINEMENTS.md survived the interrupted assessment: %q", fs.data["REFINEMENTS.md"])
+	}
+}
+
+// A failed assessor that left partial findings behind must not leave
+// REFINEMENTS.md on disk after the run aborts.
+func TestFailedAssessmentClearsStaleRefinements(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("PLAN.md", "the plan")
+	fs.Write("STEPS.md", "1. Build everything")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 3
+	runner := &fakeRunner{script: func(_ int, _ io.Writer) error {
+		fs.Write("REFINEMENTS.md", "- Step 1 is too large")
+		return errors.New("assessor crashed")
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeDroidFailed {
+		t.Fatalf("expected a failed run, got %v", outcome)
+	}
+	if runner.calls != 1 || runner.prompt(1) != "assess" {
+		t.Fatalf("expected the assessment to run once, invocations %v", runner.invocations)
+	}
+	if fs.Exists("REFINEMENTS.md") {
+		t.Fatalf("stale REFINEMENTS.md survived the failed assessment: %q", fs.data["REFINEMENTS.md"])
+	}
+}
+
 func TestPlanResumesWhenAlreadyComplete(t *testing.T) {
 	fs := newFakeFileStore()
 	fs.Write("PLAN.md", "existing")
