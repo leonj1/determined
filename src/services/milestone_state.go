@@ -5,6 +5,7 @@ import (
 	"determined/src/models"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 )
 
@@ -133,6 +134,23 @@ func copyMilestoneStatuses(source map[string]models.MilestoneStatus) map[string]
 		result[key] = value
 	}
 	return result
+}
+
+// milestoneDependencyNumbers locates the milestone numbers in a Depends on field.
+var milestoneDependencyNumbers = regexp.MustCompile(`[0-9]+`)
+
+// milestoneDependencies parses the milestone numbers named by a Depends on field,
+// accepting forms such as "1", "1, 2", or "none".
+func milestoneDependencies(dependsOn string) []int {
+	fields := milestoneDependencyNumbers.FindAllString(dependsOn, -1)
+	deps := make([]int, 0, len(fields))
+	for _, field := range fields {
+		n, err := strconv.Atoi(field)
+		if err == nil {
+			deps = append(deps, n)
+		}
+	}
+	return deps
 }
 
 // milestoneDefinitionHash fingerprints every field that controls execution.

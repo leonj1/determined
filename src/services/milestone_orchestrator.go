@@ -310,20 +310,67 @@ func sameMilestones(s models.MilestoneState, d MilestoneDocument) bool {
 	return true
 }
 
-// mergeMilestoneState retains verification only for byte-equivalent definitions.
+// mergeMilestoneState retains verification only for milestones whose own
+// definition and every prerequisite definition are unchanged.
 func mergeMilestoneState(old models.MilestoneState, d MilestoneDocument) models.MilestoneState {
 	next := NewMilestoneState(d)
 	next.PlanRevision = old.PlanRevision + 1
+	invalidated := changedMilestones(old, d)
 	for key, value := range old.Milestones {
 		fresh, ok := next.Milestones[key]
 		if ok && value.Verified && value.DefinitionHash == fresh.DefinitionHash {
 			next.Milestones[key] = value
 		}
 	}
+	for _, m := range d.Milestones {
+		if invalidated[m.Number] {
+			next.Milestones[strconv.Itoa(m.Number)] = models.MilestoneStatus{
+				DefinitionHash: milestoneDefinitionHash(m),
+			}
+		}
+	}
 	if n, ok := NextMilestone(next, d); ok {
 		next.CurrentMilestone = n
 	}
 	return next
+}
+
+// changedMilestones reports milestones whose definition changed on resume and
+// every milestone that transitively depends on one of them.
+func changedMilestones(old models.MilestoneState, d MilestoneDocument) map[int]bool {
+	changed := map[int]bool{}
+	present := map[int]bool{}
+	for _, m := range d.Milestones {
+		present[m.Number] = true
+		status, ok := old.Milestones[strconv.Itoa(m.Number)]
+		if !ok || status.DefinitionHash != milestoneDefinitionHash(m) {
+			changed[m.Number] = true
+		}
+	}
+	for key := range old.Milestones {
+		if n, err := strconv.Atoi(key); err == nil && !present[n] {
+			changed[n] = true
+		}
+	}
+	for {
+		added := false
+		for _, m := range d.Milestones {
+			if changed[m.Number] {
+				continue
+			}
+			for _, dep := range milestoneDependencies(m.DependsOn) {
+				if changed[dep] {
+					changed[m.Number] = true
+					added = true
+					break
+				}
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	return changed
 }
 
 // readDivergence consumes the worker's replan reason without hiding read failures.
