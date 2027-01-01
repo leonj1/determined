@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"determined/src/models"
 )
@@ -32,22 +34,113 @@ func ParseQuiz(content string, explanation string) ([]models.QuizQuestion, error
 	return artifact.Questions, nil
 }
 
+type codeFence struct {
+	marker string
+}
+
 func extractHeadings(markdown string) (headingInventory, error) {
 	headings := headingInventory{texts: make(map[string]struct{}), slugs: make(map[string]string)}
-	inFence := false
+	markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
+	markdown = strings.ReplaceAll(markdown, "\r", "\n")
+	var fence *codeFence
 	for _, line := range strings.Split(markdown, "\n") {
-		if strings.HasPrefix(line, "```") {
-			inFence = !inFence
+		if fence != nil {
+			if closesFence(line, *fence) {
+				fence = nil
+			}
 			continue
 		}
-		if inFence || !strings.HasPrefix(line, "## ") {
+		if opening, ok := openingFence(line); ok {
+			fence = &opening
 			continue
 		}
-		if err := headings.add(strings.TrimSpace(strings.TrimPrefix(line, "## "))); err != nil {
+		heading, ok := levelTwoHeading(line)
+		if !ok {
+			continue
+		}
+		if err := headings.add(heading); err != nil {
 			return headingInventory{}, err
 		}
 	}
 	return headings, nil
+}
+
+// openingFence mirrors marked's block fence rule: up to three leading spaces,
+// then three or more backticks or tildes. Backtick info strings cannot contain
+// backticks.
+func openingFence(line string) (codeFence, bool) {
+	content, ok := trimUpToThreeSpaces(line)
+	if !ok || len(content) < 3 || (content[0] != '`' && content[0] != '~') {
+		return codeFence{}, false
+	}
+	character := content[0]
+	length := 0
+	for length < len(content) && content[length] == character {
+		length++
+	}
+	if length < 3 {
+		return codeFence{}, false
+	}
+	if character == '`' && strings.ContainsRune(content[length:], '`') {
+		return codeFence{}, false
+	}
+	return codeFence{marker: content[:length]}, true
+}
+
+// closesFence mirrors marked: the closing line may be indented up to three
+// spaces and must start with the opening fence marker, optionally followed by
+// more fence characters and spaces only.
+func closesFence(line string, fence codeFence) bool {
+	content, ok := trimUpToThreeSpaces(line)
+	if !ok || !strings.HasPrefix(content, fence.marker) {
+		return false
+	}
+	rest := content[len(fence.marker):]
+	for len(rest) > 0 && (rest[0] == '`' || rest[0] == '~') {
+		rest = rest[1:]
+	}
+	return strings.Trim(rest, " ") == ""
+}
+
+func trimUpToThreeSpaces(line string) (string, bool) {
+	spaces := 0
+	for spaces < len(line) && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces > 3 {
+		return "", false
+	}
+	return line[spaces:], true
+}
+
+// levelTwoHeading mirrors marked's ATX heading rule for the depth-two headings
+// that receive explain-- anchor ids: up to three leading spaces, exactly two
+// hashes, then whitespace or the end of the line. Marked drops an optional
+// closing run of hashes.
+func levelTwoHeading(line string) (string, bool) {
+	content, ok := trimUpToThreeSpaces(line)
+	if !ok || !strings.HasPrefix(content, "##") {
+		return "", false
+	}
+	rest := content[2:]
+	if rest != "" {
+		character, _ := utf8.DecodeRuneInString(rest)
+		if !unicode.IsSpace(character) {
+			return "", false
+		}
+	}
+	return markedHeadingText(rest), true
+}
+
+func markedHeadingText(content string) string {
+	text := strings.TrimSpace(content)
+	if strings.HasSuffix(text, "#") {
+		stripped := strings.TrimRight(text, "#")
+		if stripped == "" || strings.HasSuffix(stripped, " ") {
+			text = strings.TrimSpace(stripped)
+		}
+	}
+	return text
 }
 
 func (h headingInventory) add(heading string) error {
