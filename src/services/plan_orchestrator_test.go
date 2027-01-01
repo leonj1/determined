@@ -787,6 +787,42 @@ func TestReviewResumesAPendingInterview(t *testing.T) {
 	}
 }
 
+func TestReviewAcceptsPlainMarkdownFindingAndReachesRefinement(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("GOAL.md", "exchange totals")
+	fs.Write("PLAN.md", "existing plan")
+	fs.Write("STEPS.md", "- [ ] Show totals")
+	fs.Write("TESTS.md", validTestsDoc)
+	var findingAtRefine string
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("REFINEMENTS.md", "- Specify the expected totals for two currencies.\n")
+		case 2:
+			findingAtRefine = fs.data["REFINEMENTS.md"]
+		case 3:
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, reviewConfig())
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomePlanReviewed {
+		t.Fatalf("expected a reviewed plan, got %v", outcome)
+	}
+	if runner.calls != 3 || runner.prompt(2) != "refine" {
+		t.Fatalf("expected assess, refine, assess, invocations=%v", runner.invocations)
+	}
+	if !strings.Contains(findingAtRefine, "Specify the expected totals for two currencies.") {
+		t.Fatalf("refiner did not receive the review finding: %q", findingAtRefine)
+	}
+	if fs.Exists("REFINEMENTS.md") {
+		t.Fatal("expected REFINEMENTS.md to be cleared after review passed")
+	}
+}
+
 // exhaustedCapFixture builds a create-mode run whose first call drafts the
 // plan and whose every assessment keeps flagging the same finding, so pass 1
 // of a 1-pass cap always reaches the exhaustion gate. cleanFromCall, when

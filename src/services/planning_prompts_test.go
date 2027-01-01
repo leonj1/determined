@@ -190,6 +190,21 @@ func TestReviewInterviewsUserOnlyToClarifyGoal(t *testing.T) {
 	}
 }
 
+func TestReviewFindingFormatIsAcceptedByParser(t *testing.T) {
+	prompt := services.ReviewPrompts().Assess
+	for _, expected := range []string{"markdown list item in REFINEMENTS.md", "exactly NONE"} {
+		if !strings.Contains(prompt, expected) {
+			t.Fatalf("expected review assessment prompt to contain %q", expected)
+		}
+	}
+	finding := "- Specify the expected totals for two currencies."
+	issues := services.RefinementIssues(finding)
+	want := []string{"Specify the expected totals for two currencies."}
+	if len(issues) != 1 || issues[0] != want[0] {
+		t.Fatalf("RefinementIssues(%q) = %#v, want %#v", finding, issues, want)
+	}
+}
+
 func TestStandardPlanTriagesGoalSizeBeforeApplyingTemplates(t *testing.T) {
 	prompt := services.PlanningPrompts(models.PlanModeStandard).Plan
 	for _, expected := range []string{
