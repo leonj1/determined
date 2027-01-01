@@ -1598,6 +1598,7 @@
     renderDocumentTitle(progress, repo);
     el("implement").classList.toggle("on",
       !!status.implementOffered && status.phase === "succeeded" &&
+      !status.planStale &&
       (!status.execPhase || status.execPhase === "failed"));
     el("stopped-flag").classList.toggle("on", status.execPhase === "failed");
     el("explain-button").classList.toggle("on",

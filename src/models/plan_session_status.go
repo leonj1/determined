@@ -153,6 +153,10 @@ type PlanSessionStatus struct {
 	Tool          ToolIdentity       `json:"tool"`
 	Goal          string             `json:"goal"`
 	Plan          string             `json:"plan"`
+	// PlanStale reports whether the goal changed after the plan documents were
+	// last published, so the displayed plan no longer belongs to the current
+	// goal and implementation must not start from it.
+	PlanStale     bool               `json:"planStale,omitempty"`
 	Assumptions   string             `json:"assumptions"`
 	Demo          string             `json:"demo"`
 	Tests         string             `json:"tests"`

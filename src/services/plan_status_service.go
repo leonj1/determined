@@ -25,6 +25,13 @@ type PlanStatusService struct {
 	historyErr  error
 	status      models.PlanSessionStatus
 	subscribers []chan models.PlanSessionStatus
+
+	// planPublished, testsPublished, and stepsPublished record that the
+	// current goal's plan documents have each been published since the goal
+	// was last set, so a stale plan cannot be treated as complete.
+	planPublished  bool
+	testsPublished bool
+	stepsPublished bool
 	annotations chan struct{}
 	implement   chan struct{}
 
@@ -113,10 +120,19 @@ func (s *PlanStatusService) Start() {
 	})
 }
 
-// SetGoal publishes the goal text.
+// SetGoal publishes the goal text. Replacing a non-empty goal invalidates
+// the plan documents published for the previous goal until all of them have
+// been republished for the revised goal.
 func (s *PlanStatusService) SetGoal(goal string) {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
+		previous := st.Goal
 		st.Goal = goal
+		if previous != goal && previous != "" {
+			s.planPublished, s.testsPublished, s.stepsPublished = false, false, false
+			st.PlanStale = true
+			return st
+		}
+		s.refreshPlanStale(&st)
 		return st
 	})
 }
@@ -125,6 +141,8 @@ func (s *PlanStatusService) SetGoal(goal string) {
 func (s *PlanStatusService) SetPlan(plan string) {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
 		st.Plan = plan
+		s.planPublished = strings.TrimSpace(plan) != ""
+		s.refreshPlanStale(&st)
 		return st
 	})
 }
@@ -149,6 +167,8 @@ func (s *PlanStatusService) SetDemo(demo string) {
 func (s *PlanStatusService) SetTests(tests string) {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
 		st.Tests = tests
+		s.testsPublished = strings.TrimSpace(tests) != ""
+		s.refreshPlanStale(&st)
 		return st
 	})
 }
@@ -157,8 +177,19 @@ func (s *PlanStatusService) SetTests(tests string) {
 func (s *PlanStatusService) SetTaskSteps(steps []models.TaskStep) {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
 		st.TaskSteps = steps
+		s.stepsPublished = len(steps) > 0
+		s.refreshPlanStale(&st)
 		return st
 	})
+}
+
+// refreshPlanStale marks a goal-bearing snapshot stale until a plan, its
+// tests, and its step list have all been published for the current goal.
+func (s *PlanStatusService) refreshPlanStale(st *models.PlanSessionStatus) {
+	if st.Goal == "" {
+		return
+	}
+	st.PlanStale = !(s.planPublished && s.testsPublished && s.stepsPublished)
 }
 
 // SetMilestone publishes the outer milestone gate currently in progress.
@@ -428,12 +459,14 @@ func (s *PlanStatusService) OfferImplement() {
 
 // RequestImplement queues one execution request from the page's Implement
 // button. Requests are ignored unless implementation was offered, planning
-// succeeded, and execution is either unstarted or failed, so repeated clicks
-// start at most one run while successful execution remains final.
+// succeeded, a complete plan exists for the current goal, and execution is
+// either unstarted or failed, so repeated clicks start at most one run while
+// successful execution remains final.
 func (s *PlanStatusService) RequestImplement() {
 	requested := false
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
-		if !st.ImplementOffered || st.Phase != models.PlanPhaseSucceeded || !execRetryable(st.ExecPhase) {
+		if !st.ImplementOffered || st.Phase != models.PlanPhaseSucceeded ||
+			!execRetryable(st.ExecPhase) || st.PlanStale {
 			return st
 		}
 		st.ExecPhase = models.ExecPhaseRequested

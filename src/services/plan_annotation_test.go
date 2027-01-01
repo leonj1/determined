@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -210,6 +211,112 @@ func TestGoalAnnotationDiscardsStaleDocumentsBeforeReplanning(t *testing.T) {
 	if atReplan.plan || atReplan.steps || atReplan.tests {
 		t.Errorf("stale documents survived into the replan: plan=%v steps=%v tests=%v",
 			atReplan.plan, atReplan.steps, atReplan.tests)
+	}
+}
+
+func approvedPlanStatus(fs *fakeFileStore, cfg models.PlanConfig) *services.PlanStatusService {
+	status := services.NewPlanStatusService(
+		&fakeClock{now: time.Now()}, models.GitContext{}, models.ToolIdentity{}, services.NewCircularLogBuffer(200))
+	status.Start()
+	services.NewPlanDocumentPublisher(fs, cfg).Publish(status)
+	status.Finish(true)
+	status.OfferImplement()
+	return status
+}
+
+func TestFailedGoalRebuildRestoresApprovedPlanAndBlocksImplement(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("GOAL.md", "the old goal")
+	fs.Write("PLAN.md", "the approved plan")
+	fs.Write("STEPS.md", "- [ ] the approved step\n")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := planConfig(0)
+	status := approvedPlanStatus(fs, cfg)
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		if call == 1 {
+			return fs.Write("GOAL.md", "the revised goal")
+		}
+		return errors.New("planner failed")
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg).
+		WithStatusReporter(status)
+	status.SubmitAnnotation(annotation(models.AnnotationSectionGoal, "", "change the goal"))
+
+	o.ServeAnnotations(context.Background(), closedChannel())
+
+	if runner.calls != 2 {
+		t.Fatalf("invocations = %d, want annotate then failed replan", runner.calls)
+	}
+	for path, want := range map[string]string{
+		"PLAN.md":  "the approved plan",
+		"STEPS.md": "- [ ] the approved step\n",
+		"TESTS.md": validTestsDoc,
+	} {
+		if got := fs.data[path]; got != want {
+			t.Errorf("%s = %q after failed rebuild, want recovered %q", path, got, want)
+		}
+	}
+	snapshot := status.Snapshot()
+	if snapshot.Goal != "the revised goal" || snapshot.Plan != "the approved plan" {
+		t.Fatalf("snapshot goal/plan = %q / %q, want revised goal with retained approved plan", snapshot.Goal, snapshot.Plan)
+	}
+	if !snapshot.PlanStale {
+		t.Error("planStale = false after failed rebuild, want stale against the revised goal")
+	}
+
+	status.RequestImplement()
+	if phase := status.Snapshot().ExecPhase; phase != "" {
+		t.Fatalf("execPhase = %q after Implement on stale plan, want empty", phase)
+	}
+	select {
+	case <-status.ImplementSignal():
+		t.Error("implement signal fired for a stale plan")
+	default:
+	}
+}
+
+func TestSuccessfulGoalRebuildReopensImplementForCurrentGoal(t *testing.T) {
+	fs := newFakeFileStore()
+	fs.Write("GOAL.md", "the old goal")
+	fs.Write("PLAN.md", "the approved plan")
+	fs.Write("STEPS.md", "- [ ] the approved step\n")
+	fs.Write("TESTS.md", validTestsDoc)
+	cfg := planConfig(0)
+	status := approvedPlanStatus(fs, cfg)
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("GOAL.md", "the revised goal")
+		case 2:
+			fs.Write("PLAN.md", "rebuilt plan")
+			fs.Write("STEPS.md", "- [ ] rebuilt step\n")
+		case 3:
+			fs.Write("TESTS.md", validTestsDoc)
+		}
+		return nil
+	}}
+	o := services.NewPlanOrchestrator(runner, fs, &fakePrompter{}, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg).
+		WithStatusReporter(status)
+	status.SubmitAnnotation(annotation(models.AnnotationSectionGoal, "", "change the goal"))
+
+	o.ServeAnnotations(context.Background(), closedChannel())
+
+	snapshot := status.Snapshot()
+	if snapshot.Plan != "rebuilt plan" || snapshot.PlanStale {
+		t.Fatalf("snapshot plan = %q stale=%v, want rebuilt current plan", snapshot.Plan, snapshot.PlanStale)
+	}
+	if len(snapshot.TaskSteps) != 1 || snapshot.TaskSteps[0].Text != "rebuilt step" {
+		t.Fatalf("snapshot task steps = %+v, want rebuilt step", snapshot.TaskSteps)
+	}
+
+	status.RequestImplement()
+	if phase := status.Snapshot().ExecPhase; phase != models.ExecPhaseRequested {
+		t.Fatalf("execPhase = %q after Implement on rebuilt current plan, want requested", phase)
+	}
+	select {
+	case <-status.ImplementSignal():
+	default:
+		t.Fatal("implement signal empty after requesting execution on the rebuilt plan")
 	}
 }
 
