@@ -63,6 +63,10 @@ type PlanOrchestrator struct {
 	cfg      models.PlanConfig
 	docs     *PlanDocumentPublisher
 
+	// runDeadline is the instant Run's wall-clock budget expires. Retries stop
+	// once it passes so the invocation retry loop cannot outlive the budget.
+	runDeadline time.Time
+
 	iteration  int
 	goalSeeded bool
 	simplified bool
@@ -121,6 +125,7 @@ func (o *PlanOrchestrator) WithTaskControl(control TaskController) *PlanOrchestr
 func (o *PlanOrchestrator) Run(ctx context.Context) models.Outcome {
 	o.reportStart()
 	deadline := o.deadline()
+	o.runDeadline = deadline
 	var outcome models.Outcome
 	switch o.cfg.Operation {
 	case models.PlanOperationCreate:
@@ -728,6 +733,11 @@ func (o *PlanOrchestrator) attemptInvocation(
 func (o *PlanOrchestrator) recordFailure(ctx context.Context, err error) (models.Outcome, bool) {
 	if ctx.Err() != nil {
 		return models.OutcomeInterrupted, true
+	}
+	if o.budgetExceeded(o.runDeadline) {
+		fmt.Fprintf(o.terminal,
+			"determined: planning budget exhausted; not retrying: %v\n", err)
+		return models.OutcomeBudgetExceeded, true
 	}
 	o.failures++
 	if o.failures >= o.cfg.MaxConsecutiveFailures {
