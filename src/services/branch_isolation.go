@@ -19,6 +19,13 @@ type GitWorkspace interface {
 	Squash(ctx context.Context, base models.CommitSHA, message string) error
 }
 
+// GitAncestryChecker reports whether one commit is an ancestor of another.
+// clients.ExecGitWorkspace implements it so Finish can verify the recorded
+// base still lies on the run branch's history before rewriting any ref.
+type GitAncestryChecker interface {
+	IsAncestor(ctx context.Context, ancestor, descendant models.CommitSHA) (bool, error)
+}
+
 // BranchIsolation keeps a run's commits off the default branches. Begin moves
 // the run onto a fresh branch when it would otherwise commit to main, master,
 // or develop; Finish squashes everything that run committed into a single
@@ -71,11 +78,20 @@ func (b *BranchIsolation) createRunBranch(ctx context.Context, current models.Br
 }
 
 // Finish squashes every commit the run made on its branch into a single
-// commit describing the change's intent. A run that never branched, or one
-// that branched but committed nothing, needs no squash.
+// commit describing the change's intent. Before changing any ref it verifies
+// the checkout is still on the run branch and that the recorded base is an
+// ancestor of HEAD, so it can never rewrite an unrelated branch. A run that
+// never branched, or one that branched but committed nothing, needs no squash.
 func (b *BranchIsolation) Finish(ctx context.Context, state models.BranchState) error {
 	if !state.Created {
 		return nil
+	}
+	current, err := b.git.CurrentBranch(ctx)
+	if err != nil {
+		return fmt.Errorf("read current branch before squashing %s: %w", state.Name, err)
+	}
+	if current != state.Name {
+		return fmt.Errorf("refusing to squash %s: current branch is %s", state.Name, current)
 	}
 	head, err := b.git.Head(ctx)
 	if err != nil {
@@ -83,6 +99,15 @@ func (b *BranchIsolation) Finish(ctx context.Context, state models.BranchState) 
 	}
 	if head == state.Base {
 		return nil
+	}
+	if checker, ok := b.git.(GitAncestryChecker); ok {
+		ancestor, err := checker.IsAncestor(ctx, state.Base, head)
+		if err != nil {
+			return fmt.Errorf("check base %s of %s: %w", state.Base, state.Name, err)
+		}
+		if !ancestor {
+			return fmt.Errorf("refusing to squash %s: recorded base %s is not an ancestor of HEAD %s", state.Name, state.Base, head)
+		}
 	}
 	if err := b.git.Squash(ctx, state.Base, b.squashMessage(state)); err != nil {
 		return fmt.Errorf("squash %s: %w", state.Name, err)
