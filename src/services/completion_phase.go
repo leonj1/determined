@@ -38,9 +38,9 @@ func (o *Orchestrator) runCompletionPhase(ctx context.Context) (models.Outcome, 
 		if outcome, stop := o.runRequiredSpecialists(ctx); stop {
 			return outcome, true
 		}
-		if !AllStepsComplete(o.parsedSteps()) {
-			return models.OutcomeStopped, false
-		}
+	}
+	if !AllStepsComplete(o.parsedSteps()) || o.hasPendingFindings() {
+		return models.OutcomeStopped, false
 	}
 	result := o.updateDocs(ctx)
 	if result.stop {
@@ -139,10 +139,12 @@ func (o *Orchestrator) verifyRemediation(ctx context.Context, i int, step Step) 
 	}
 	result := o.invokeReadOnly(ctx, recheckPrompt(finding, step), progressMessage(fmt.Sprintf("re-checking finding %s", finding.ID)))
 	if result.stop || !result.succeeded {
+		o.reopenRemediation(i, finding, "targeted re-check did not complete")
 		return result, true
 	}
 	verdict, parsed := ParseGateVerdict(result.output, "RESOLVED", "UNRESOLVED")
 	if !parsed {
+		o.reopenRemediation(i, finding, "targeted re-check returned no parseable verdict")
 		outcome, stop := o.recordFailure(ctx, errors.New("remediation re-check returned no parseable verdict"))
 		return invocationResult{outcome: outcome, stop: stop}, true
 	}
@@ -156,6 +158,22 @@ func (o *Orchestrator) verifyRemediation(ctx context.Context, i int, step Step) 
 		return invocationResult{outcome: models.OutcomeRemediationBudget, stop: true, succeeded: true}, true
 	}
 	return result, true
+}
+
+// reopenRemediation extends a finding's life past an inconclusive re-check:
+// the newly checked remediation step is reopened so it cannot be mistaken for
+// done, and the reason is recorded for the next work invocation. The finding
+// stays in pendingFindings, so completion remains blocked until a targeted
+// re-check answers RESOLVED.
+func (o *Orchestrator) reopenRemediation(i int, finding ReviewFinding, reason string) {
+	o.uncheckStep(i)
+	_ = o.files.Append("FIXES.md", fmt.Sprintf("- %s remains open: %s\n", finding.ID, reason))
+}
+
+// hasPendingFindings reports whether any specialist must-fix finding still
+// awaits a RESOLVED verdict from its targeted re-check.
+func (o *Orchestrator) hasPendingFindings() bool {
+	return len(o.pendingFindings) > 0
 }
 
 func (o *Orchestrator) spendRemediation(source, detail string) bool {
