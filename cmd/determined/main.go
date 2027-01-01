@@ -495,13 +495,19 @@ func runLoop(ctx context.Context, tool models.Tool, budget time.Duration, maxSta
 		return models.OutcomeMissingFiles
 	}
 	orchestrator := services.NewOrchestrator(clients.NewExecCommandRunner(), files, clock, logs, os.Stdout, cfg).WithStatusReporter(status)
+	attachExecutionControls(orchestrator, status)
+	return orchestrator.Run(ctx)
+}
+
+// attachExecutionControls wires the status page's Skip/Stop and stall-choice
+// controls into an execute orchestrator when the reporter supports them.
+func attachExecutionControls(orchestrator *services.Orchestrator, status services.ExecStatusReporter) {
 	if control, ok := status.(services.TaskController); ok {
 		orchestrator.WithTaskControl(control)
 	}
 	if resolver, ok := status.(services.StallResolver); ok {
 		orchestrator.WithStallResolver(resolver)
 	}
-	return orchestrator.Run(ctx)
 }
 
 // buildExecutionConfig maps CLI execution settings to the domain configuration.
@@ -544,9 +550,15 @@ func runMilestoneLoop(ctx context.Context, cfg models.Config, milestone mileston
 	files := clients.NewOsFileStore()
 	runner := clients.NewExecCommandRunner()
 	factory := func(inner models.Config) *services.Orchestrator {
-		return services.NewOrchestrator(runner, files, clock, logs, os.Stdout, inner).WithStatusReporter(status)
+		orchestrator := services.NewOrchestrator(runner, files, clock, logs, os.Stdout, inner).WithStatusReporter(status)
+		attachExecutionControls(orchestrator, status)
+		return orchestrator
 	}
-	return services.NewMilestoneOrchestrator(runner, files, clock, logs, os.Stdout, cfg, factory, status).Run(ctx)
+	orchestrator := services.NewMilestoneOrchestrator(runner, files, clock, logs, os.Stdout, cfg, factory, status)
+	if control, ok := status.(services.TaskController); ok {
+		orchestrator.WithTaskControl(control)
+	}
+	return orchestrator.Run(ctx)
 }
 
 // runExplain generates the explanation and quiz on demand from the status

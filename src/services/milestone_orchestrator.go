@@ -21,11 +21,20 @@ type MilestoneOrchestrator struct {
 	cfg      models.Config
 	newInner func(models.Config) *Orchestrator
 	status   ExecStatusReporter
+	control  TaskController
 }
 
 // NewMilestoneOrchestrator injects every outer-loop dependency before execution.
 func NewMilestoneOrchestrator(r CommandRunner, f FileStore, c Clock, l LogSink, t io.Writer, cfg models.Config, n func(models.Config) *Orchestrator, status ExecStatusReporter) *MilestoneOrchestrator {
 	return &MilestoneOrchestrator{runner: r, files: f, clock: c, logs: l, terminal: t, cfg: cfg, newInner: n, status: status}
+}
+
+// WithTaskControl attaches the status page's task controller and returns the
+// orchestrator for chaining. Without one the page cannot skip or stop outer
+// milestone invocations.
+func (o *MilestoneOrchestrator) WithTaskControl(control TaskController) *MilestoneOrchestrator {
+	o.control = control
+	return o
 }
 
 // innerConfig protects the milestone document only inside worker execution.
@@ -105,10 +114,7 @@ func (o *MilestoneOrchestrator) replanDivergence(ctx context.Context, doc *Miles
 	if err != nil {
 		return models.OutcomeDroidFailed
 	}
-	if !o.replan(ctx, doc, state, n, reason) {
-		return models.OutcomeReplanLimit
-	}
-	return models.OutcomeStopped
+	return o.replan(ctx, doc, state, n, reason)
 }
 
 // verify removes the inner sentinel and records only independently verified work.
@@ -117,9 +123,12 @@ func (o *MilestoneOrchestrator) verify(ctx context.Context, doc *MilestoneDocume
 		return models.OutcomeDroidFailed
 	}
 	o.phase(m.Number, len(doc.Milestones), state.PlanRevision, "verify")
-	verdict := o.invoke(ctx, verifyMilestonePrompt(m, o.build(ctx)), "PASS", "REPLAN")
-	if verdict.Token != "PASS" {
-		return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
+	result := o.invoke(ctx, verifyMilestonePrompt(m, o.build(ctx)), "PASS", "REPLAN")
+	if outcome, stop := taskOutcome(ctx, result); stop {
+		return outcome
+	}
+	if result.action != models.TaskActionSkip && result.verdict.Token != "PASS" {
+		return o.replanVerification(ctx, doc, state, m.Number, result.verdict.Rationale)
 	}
 	*state = MarkVerified(*state, m.Number)
 	if !o.saveState(*state) {
@@ -134,10 +143,7 @@ func (o *MilestoneOrchestrator) replanVerification(ctx context.Context, doc *Mil
 	if reason == "" {
 		reason = "verification returned no valid verdict"
 	}
-	if !o.replan(ctx, doc, state, n, reason) {
-		return models.OutcomeReplanLimit
-	}
-	return models.OutcomeStopped
+	return o.replan(ctx, doc, state, n, reason)
 }
 
 // load validates the document and reconciles it with any persisted checkpoint.
@@ -208,10 +214,16 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 		if err := o.files.Remove(o.cfg.StepsFile); err != nil {
 			return models.OutcomeDroidFailed
 		}
-		o.invoke(ctx, elaboratePrompt(m, s.PlanRevision))
+		elaborate := o.invoke(ctx, elaboratePrompt(m, s.PlanRevision))
+		if outcome, stop := taskOutcome(ctx, elaborate); stop {
+			return outcome
+		}
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "intent-check")
-		g := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
-		if g.Token == "PASS" {
+		result := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
+		if outcome, stop := taskOutcome(ctx, result); stop {
+			return outcome
+		}
+		if result.action == models.TaskActionSkip || result.verdict.Token == "PASS" {
 			*s = ApproveIntent(*s, m.Number)
 			if !o.saveState(*s) {
 				return models.OutcomeDroidFailed
@@ -224,7 +236,7 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 		if !o.saveState(*s) {
 			return models.OutcomeDroidFailed
 		}
-		if err := o.files.Append("FIXES.md", fmt.Sprintf("\n## Intent check (milestone %d, revision %d)\n%s\n", m.Number, s.PlanRevision, g.Rationale)); err != nil {
+		if err := o.files.Append("FIXES.md", fmt.Sprintf("\n## Intent check (milestone %d, revision %d)\n%s\n", m.Number, s.PlanRevision, result.verdict.Rationale)); err != nil {
 			return models.OutcomeDroidFailed
 		}
 		if o.cfg.MaxIntentRetries > 0 && v.IntentRetries > o.cfg.MaxIntentRetries {
@@ -236,8 +248,30 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 	}
 }
 
+// milestoneInvocation carries one outer prompt's verdict plus the page's
+// Skip/Stop verdict so callers can stop before interpreting a killed run's
+// output.
+type milestoneInvocation struct {
+	verdict GateVerdict
+	action  models.TaskAction
+	err     error
+}
+
+// taskOutcome reports whether an outer invocation ended the run through the
+// status page or the parent context. A Skip is not a stop: callers decide how
+// to move on without the skipped work.
+func taskOutcome(ctx context.Context, result milestoneInvocation) (models.Outcome, bool) {
+	if result.action == models.TaskActionStop {
+		return models.OutcomeUserStopped, true
+	}
+	if ctx.Err() != nil {
+		return models.OutcomeInterrupted, true
+	}
+	return models.OutcomeStopped, false
+}
+
 // invoke runs one planning-tool prompt and parses an optional structured verdict.
-func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted ...string) GateVerdict {
+func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted ...string) milestoneInvocation {
 	var b bytes.Buffer
 	inv := models.Invocation{}
 	if o.cfg.PlanTool != nil {
@@ -246,36 +280,72 @@ func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted .
 	if inv.Binary == "" {
 		inv = o.cfg.Tool.Invocation(p)
 	}
-	if e := o.runner.Run(ctx, inv, &b); e != nil {
-		return GateVerdict{}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	o.beginTask(cancel)
+	err := o.runner.Run(runCtx, inv, &b)
+	result := milestoneInvocation{action: o.settleTask(), err: err}
+	if result.action == models.TaskActionStop {
+		fmt.Fprintln(o.terminal, "determined: run stopped from the status page")
+		return result
+	}
+	if result.action == models.TaskActionSkip {
+		fmt.Fprintln(o.terminal, "determined: task skipped from the status page")
+		return result
+	}
+	if err != nil {
+		return result
 	}
 	if len(accepted) == 0 {
-		return GateVerdict{Token: "PASS"}
+		result.verdict = GateVerdict{Token: "PASS"}
+		return result
 	}
 	g, ok := ParseGateVerdict(b.String(), accepted...)
 	if !ok {
-		return GateVerdict{}
+		return result
 	}
-	return g
+	result.verdict = g
+	return result
+}
+
+// beginTask registers the running outer invocation's cancel function with the
+// status page's task controller, if one is attached.
+func (o *MilestoneOrchestrator) beginTask(cancel context.CancelFunc) {
+	if o.control != nil {
+		o.control.BeginTask(cancel)
+	}
+}
+
+// settleTask deregisters the finished invocation and returns the page's Skip
+// or Stop verdict for it.
+func (o *MilestoneOrchestrator) settleTask() models.TaskAction {
+	if o.control == nil {
+		return models.TaskActionNone
+	}
+	o.control.EndTask()
+	return o.control.TakeTaskAction()
 }
 
 // replan asks the planning tool to revise the current and later milestones.
-func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) bool {
+func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) models.Outcome {
 	if o.cfg.MaxPlanRevisions > 0 && s.PlanRevision-1 >= o.cfg.MaxPlanRevisions {
 		if err := o.files.Append("NOTES.md", "\nMilestone plan revision cap reached.\n"); err != nil {
 			fmt.Fprintf(o.terminal, "determined: %v\n", err)
 		}
-		return false
+		return models.OutcomeReplanLimit
 	}
 	o.phase(n, len(d.Milestones), s.PlanRevision, "replan")
-	o.invoke(ctx, replanPrompt(n, reason, s.PlanRevision+1))
+	result := o.invoke(ctx, replanPrompt(n, reason, s.PlanRevision+1))
+	if outcome, stop := taskOutcome(ctx, result); stop {
+		return outcome
+	}
 	content, e := o.files.Read(o.cfg.MilestonesFile)
 	if e != nil {
-		return false
+		return models.OutcomeReplanLimit
 	}
 	next, e := ParseMilestones(content)
 	if e != nil {
-		return false
+		return models.OutcomeReplanLimit
 	}
 	*s = Replan(*s, n)
 	fresh := NewMilestoneState(next)
@@ -293,7 +363,10 @@ func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument
 		s.Milestones[k] = status
 	}
 	*d = next
-	return o.saveState(*s)
+	if !o.saveState(*s) {
+		return models.OutcomeReplanLimit
+	}
+	return models.OutcomeStopped
 }
 
 // sameMilestones compares every execution-relevant milestone definition.
