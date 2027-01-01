@@ -242,16 +242,102 @@ func reviewNamed(name string) specializedReview {
 	return specializedReview{name: name, focus: name + " risks"}
 }
 
+var (
+	markdownHeadingLine = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*$`)
+	markdownListMarker  = regexp.MustCompile(`^(?:[-*+]|\d+[.)])\s+`)
+)
+
+// acceptedTradeOff reports whether PLAN.md explicitly accepts title as a
+// trade-off. Only list entries inside the `## Accepted trade-offs` section
+// count: matching stops at the next section heading, and prose such as
+// "None." is not an acceptance entry.
 func (o *Orchestrator) acceptedTradeOff(title string) bool {
+	title = strings.ToLower(strings.TrimSpace(title))
+	if title == "" {
+		return false
+	}
 	plan, err := o.files.Read(o.cfg.PlanFile)
 	if err != nil {
 		return false
 	}
-	section := strings.SplitN(plan, "## Accepted trade-offs", 2)
-	if len(section) != 2 {
+	section, ok := markdownSection(plan, "Accepted trade-offs")
+	if !ok {
 		return false
 	}
-	return strings.Contains(strings.ToLower(section[1]), strings.ToLower(title))
+	for _, entry := range markdownListEntries(section) {
+		if strings.Contains(strings.ToLower(entry), title) {
+			return true
+		}
+	}
+	return false
+}
+
+// markdownSection returns the body of the first level-2 heading named name,
+// stopping at the next heading of the same or higher level.
+func markdownSection(plan, name string) (string, bool) {
+	lines := strings.Split(plan, "\n")
+	start, level := -1, 0
+	for i, raw := range lines {
+		line := strings.TrimRight(raw, "\r")
+		headingLevel, headingText, ok := markdownHeading(line)
+		if !ok {
+			continue
+		}
+		if start < 0 {
+			if headingLevel == 2 && strings.EqualFold(headingText, name) {
+				start, level = i+1, headingLevel
+			}
+			continue
+		}
+		if headingLevel <= level {
+			return strings.Join(lines[start:i], "\n"), true
+		}
+	}
+	if start < 0 {
+		return "", false
+	}
+	return strings.Join(lines[start:], "\n"), true
+}
+
+func markdownHeading(line string) (int, string, bool) {
+	match := markdownHeadingLine.FindStringSubmatch(line)
+	if match == nil {
+		return 0, "", false
+	}
+	text := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(match[2]), ":"))
+	return len(match[1]), text, true
+}
+
+// markdownListEntries extracts the markdown list items in a section, joining
+// indented continuation lines onto their item.
+func markdownListEntries(section string) []string {
+	var entries, current []string
+	flush := func() {
+		if len(current) > 0 {
+			entries = append(entries, strings.Join(current, " "))
+			current = nil
+		}
+	}
+	for _, raw := range strings.Split(section, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			flush()
+			continue
+		}
+		if markdownListMarker.MatchString(trimmed) {
+			flush()
+			current = []string{trimmed}
+			continue
+		}
+		if len(current) > 0 && (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) {
+			current = append(current, trimmed)
+			continue
+		}
+		flush()
+	}
+	flush()
+	return entries
 }
 
 func (o *Orchestrator) appendStep(text, purpose, done string) {
