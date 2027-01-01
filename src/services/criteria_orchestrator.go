@@ -35,10 +35,11 @@ type CriteriaOrchestrator struct {
 	terminal io.Writer
 	cfg      models.CriteriaConfig
 
-	iteration int
-	accepted  int
-	snapshot  string // criteria file content at session start, restored on cancel
-	hadFile   bool
+	iteration       int
+	accepted        int
+	snapshot        string // criteria file content at session start, restored on cancel
+	hadFile         bool
+	startedDrafting bool // this session wrote the working files, so it owns cleanup
 }
 
 // NewCriteriaOrchestrator wires a CriteriaOrchestrator from its dependencies.
@@ -125,6 +126,7 @@ func (o *CriteriaOrchestrator) draftAndReview(
 		fmt.Fprintf(o.terminal, "determined: could not write %s: %v\n", o.cfg.RequestFile, err)
 		return models.OutcomeDroidFailed, true
 	}
+	o.startedDrafting = true
 	o.files.Remove(o.cfg.DraftFile)
 	for {
 		switch {
@@ -300,9 +302,13 @@ func (o *CriteriaOrchestrator) cancel() models.Outcome {
 	return models.OutcomeCriteriaCancelled
 }
 
-// removeTransientFiles clears the request and draft working files; only the
-// criteria file itself outlives the session.
+// removeTransientFiles clears the request and draft working files once this
+// session has begun drafting. A session that ends before accepting a journey
+// never owned those files and must leave pre-existing working files intact.
 func (o *CriteriaOrchestrator) removeTransientFiles() {
+	if !o.startedDrafting {
+		return
+	}
 	o.files.Remove(o.cfg.RequestFile)
 	o.files.Remove(o.cfg.DraftFile)
 }
