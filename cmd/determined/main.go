@@ -490,7 +490,10 @@ func runLoop(ctx context.Context, tool models.Tool, budget time.Duration, maxSta
 		return runMilestoneLoop(ctx, cfg, milestone, status, clock, logs)
 	}
 	files := clients.NewOsFileStore()
-	if files.Exists("MILESTONES.md") && !files.Exists("STEPS.md") {
+	// STEPS.md is not evidence of a flat plan: milestone mode leaves the
+	// current milestone's checklist there, so plain execution would bypass
+	// every milestone gate and report whole-plan completion.
+	if files.Exists("MILESTONES.md") {
 		fmt.Fprintln(os.Stderr, "determined: MILESTONES.md found; run with -milestones")
 		return models.OutcomeMissingFiles
 	}
