@@ -76,6 +76,49 @@ func runCLI(t *testing.T, args ...string) (int, string) {
 	return exitError.ExitCode(), string(output)
 }
 
+func runCLIWithIO(t *testing.T, dir, input string, env []string, args ...string) (int, string) {
+	t.Helper()
+	command := exec.Command(os.Args[0], "-test.run=^TestCLIProcess$")
+	command.Dir = dir
+	command.Stdin = strings.NewReader(input)
+	command.Env = append(append(os.Environ(), env...), cliArgsEnvironment+"="+strings.Join(args, "\t"))
+	output, err := command.CombinedOutput()
+	if err == nil {
+		return 0, string(output)
+	}
+	exitError, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("run determined: %v", err)
+	}
+	return exitError.ExitCode(), string(output)
+}
+
+func TestCriteriaDraftInvocationHonorsMaxIterationDurationFlag(t *testing.T) {
+	dir := t.TempDir()
+	binDir := t.TempDir()
+	script := "#!/bin/sh\nsleep 0.3 >/dev/null 2>&1\nprintf 'Feature: late draft\\n' > CRITERIA_DRAFT.md\n"
+	if err := os.WriteFile(filepath.Join(binDir, "droid"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake droid: %v", err)
+	}
+	env := []string{
+		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + t.TempDir(),
+	}
+
+	code, output := runCLIWithIO(t, dir, "login journey\ne\n", env,
+		"-criteria", "-tool", "droid", "-max-iteration-duration", "20ms")
+
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; output:\n%s", code, output)
+	}
+	if !strings.Contains(output, "tool invocation failed") || !strings.Contains(output, "timed out") {
+		t.Fatalf("expected the expired draft invocation reported as a tool failure, got:\n%s", output)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "CRITERIA.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected no CRITERIA.md after the timed-out draft, stat err: %v", err)
+	}
+}
+
 func newFakeStdin() *fakeStdin {
 	return &fakeStdin{reads: make(chan byte), started: make(chan struct{})}
 }
