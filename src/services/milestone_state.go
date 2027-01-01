@@ -77,6 +77,27 @@ func Replan(s models.MilestoneState, from int) models.MilestoneState {
 	return s
 }
 
+// replanState increments the revision and reconciles persisted statuses with
+// the revised milestone definitions.
+func replanState(s models.MilestoneState, next MilestoneDocument, from int) models.MilestoneState {
+	revised := Replan(s, from)
+	fresh := NewMilestoneState(next)
+	for key := range revised.Milestones {
+		if _, ok := fresh.Milestones[key]; !ok {
+			delete(revised.Milestones, key)
+		}
+	}
+	for key, status := range fresh.Milestones {
+		current, ok := revised.Milestones[key]
+		if !ok {
+			current = status
+		}
+		current.DefinitionHash = status.DefinitionHash
+		revised.Milestones[key] = current
+	}
+	return revised
+}
+
 // NextMilestone returns the first unverified milestone in document order.
 func NextMilestone(s models.MilestoneState, d MilestoneDocument) (int, bool) {
 	for _, m := range d.Milestones {
