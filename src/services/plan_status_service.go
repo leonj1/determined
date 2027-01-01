@@ -705,9 +705,22 @@ func (s *PlanStatusService) update(apply func(models.PlanSessionStatus) models.P
 	defer s.mu.Unlock()
 	s.status = apply(s.status)
 	for _, ch := range s.subscribers {
-		select {
-		case ch <- s.status:
-		default: // drop for slow subscribers; a later snapshot supersedes this one
-		}
+		publishLatestSnapshot(ch, s.status)
 	}
+}
+
+// publishLatestSnapshot queues snapshot for a subscriber. When the buffered
+// channel is full, it drops the oldest pending snapshot to make room so the
+// newest state, including a final result, is never lost.
+func publishLatestSnapshot(ch chan models.PlanSessionStatus, snapshot models.PlanSessionStatus) {
+	select {
+	case ch <- snapshot:
+		return
+	default:
+	}
+	select {
+	case <-ch:
+	default:
+	}
+	ch <- snapshot
 }

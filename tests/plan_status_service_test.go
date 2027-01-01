@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,35 @@ func TestPlanStatusServiceLateSubscriberReceivesCurrentState(t *testing.T) {
 	}
 	if len(first.Steps) != 1 {
 		t.Errorf("late subscriber steps = %+v, want the step so far", first.Steps)
+	}
+}
+
+func TestPlanStatusServiceSlowSubscriberRetainsFinalSnapshot(t *testing.T) {
+	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
+	snapshots, cancel := service.Subscribe()
+	defer cancel()
+	<-snapshots // drain the primed snapshot
+
+	for i := 0; i < 20; i++ {
+		service.SetGoal(fmt.Sprintf("goal %d", i))
+	}
+	service.Finish(true)
+
+	var latest models.PlanSessionStatus
+	drain:
+	for {
+		select {
+		case snapshot := <-snapshots:
+			latest = snapshot
+		default:
+			break drain
+		}
+	}
+	if latest.Goal != "goal 19" {
+		t.Fatalf("last queued goal = %q, want the newest goal", latest.Goal)
+	}
+	if latest.Phase != models.PlanPhaseSucceeded {
+		t.Fatalf("last queued phase = %q, want succeeded", latest.Phase)
 	}
 }
 
