@@ -17,6 +17,12 @@ type ChatSessionLocator interface {
 	Locate() (models.SessionLink, error)
 }
 
+// PinnedChatConnector opens a chat transport that verifies the server's leaf
+// certificate against the pinned SHA-256 fingerprint.
+type PinnedChatConnector interface {
+	ConnectPinned(ctx context.Context, address models.ChatURL, certificateFingerprint string) (models.ChatConnection, error)
+}
+
 // ChatClient is the CLI-facing request/reply and event stream service.
 type ChatClient struct {
 	locator   ChatSessionLocator
@@ -119,12 +125,27 @@ func (c *ChatClient) connect(ctx context.Context) (models.ChatConnection, error)
 	if err != nil {
 		return nil, err
 	}
-	address := models.ChatURL(fmt.Sprintf("ws://localhost:%d/chat", link.Port))
-	connection, err := c.connector.Connect(ctx, address)
+	scheme := "ws"
+	if strings.HasPrefix(link.URL, "https://") {
+		scheme = "wss"
+	}
+	address := models.ChatURL(fmt.Sprintf("%s://localhost:%d/chat", scheme, link.Port))
+	connection, err := c.connectWithPin(ctx, address, link.CertFingerprint)
 	if err != nil {
 		return nil, fmt.Errorf("connect to chat: %w", err)
 	}
 	return connection, nil
+}
+
+func (c *ChatClient) connectWithPin(ctx context.Context, address models.ChatURL, fingerprint string) (models.ChatConnection, error) {
+	if fingerprint == "" {
+		return c.connector.Connect(ctx, address)
+	}
+	pinned, ok := c.connector.(PinnedChatConnector)
+	if !ok {
+		return nil, fmt.Errorf("chat connector cannot verify pinned TLS certificate")
+	}
+	return pinned.ConnectPinned(ctx, address, fingerprint)
 }
 
 func writeChatRequest(connection models.ChatConnection, request models.ChatRequest) error {
