@@ -228,6 +228,15 @@ func registerStepSimplicityFlag(flags *flag.FlagSet) *bool {
 		"run an additional simplicity reviewer before each checked step's correctness review")
 }
 
+const (
+	documentFetchTimeout   = 30 * time.Second
+	releaseMetadataTimeout = 30 * time.Second
+)
+
+func newTimeoutHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout}
+}
+
 func runInitCommand() {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -236,17 +245,31 @@ func runInitCommand() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	cfg := initializationConfig(home)
-	service := services.NewInitializationService(
-		clients.NewHttpDocumentSource(http.DefaultClient),
-		clients.NewOsDocumentStore(),
-		cfg,
-	)
-	if err := service.Run(ctx); err != nil {
+	if err := runInit(ctx, initializationConfig(home), documentFetchTimeout, clients.NewOsDocumentStore(), os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "determined: init failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Fprintln(os.Stdout, "installed ~/.claude/CLAUDE.md and ~/AGENTS.md")
+}
+
+// runInit fetches documents through a client whose timeout covers reading the
+// response body, so an incomplete response cannot stall initialization.
+func runInit(
+	ctx context.Context,
+	cfg models.InitializationConfig,
+	timeout time.Duration,
+	store services.DocumentStore,
+	output io.Writer,
+) error {
+	service := services.NewInitializationService(
+		clients.NewHttpDocumentSource(newTimeoutHTTPClient(timeout)),
+		store,
+		cfg,
+	)
+	if err := service.Run(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(output, "installed ~/.claude/CLAUDE.md and ~/AGENTS.md")
+	return nil
 }
 
 func initializationConfig(home string) models.InitializationConfig {
@@ -605,21 +628,43 @@ func runUpdateCommand() {
 		CurrentVersion: models.Version(version),
 		Platform:       models.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
 	}
-	updater := services.NewUpdateService(
-		clients.NewGitHubReleaseSource(
-			models.Repository{Owner: "leonj1", Name: "determined"},
-			models.APIBaseURL("https://api.github.com"),
-			http.DefaultClient,
-		),
+	err := runUpdate(
+		ctx,
+		cfg,
+		models.APIBaseURL("https://api.github.com"),
+		releaseMetadataTimeout,
 		clients.NewSelfExecutableInstaller(http.DefaultClient),
 		os.Stdout,
-		cfg,
 	)
-	if err := updater.Run(ctx); err != nil {
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "determined: update failed: %v\n", err)
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// runUpdate bounds the release metadata lookup with a deadline that covers
+// reading the response body. The executable installer keeps its own download
+// timeout so the larger binary download is not cut short.
+func runUpdate(
+	ctx context.Context,
+	cfg models.UpdateConfig,
+	apiBase models.APIBaseURL,
+	metadataTimeout time.Duration,
+	installer services.ExecutableInstaller,
+	terminal io.Writer,
+) error {
+	updater := services.NewUpdateService(
+		clients.NewGitHubReleaseSource(
+			models.Repository{Owner: "leonj1", Name: "determined"},
+			apiBase,
+			newTimeoutHTTPClient(metadataTimeout),
+		),
+		installer,
+		terminal,
+		cfg,
+	)
+	return updater.Run(ctx)
 }
 
 // runPlan runs the attended planning loop, relaying the tool's clarifying

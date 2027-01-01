@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"determined/src/clients"
 	"determined/src/models"
 	"determined/src/services"
 )
@@ -103,6 +106,82 @@ func TestUserCanRunInitCommand(t *testing.T) {
 		t.Fatal("init subcommand should be recognized")
 	}
 }
+
+const incompleteResponseLimit = 100 * time.Millisecond
+
+func TestInitReturnsErrorWithinLimitOnIncompleteResponse(t *testing.T) {
+	server := incompleteResponseServer(t)
+	home := t.TempDir()
+	cfg := models.InitializationConfig{Documents: []models.InitializationDocument{{
+		Source:      models.DocumentURL(server.URL + "/CLAUDE.md"),
+		Destination: models.DestinationPath(filepath.Join(home, ".claude", "CLAUDE.md")),
+	}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	started := time.Now()
+	err := runInit(ctx, cfg, incompleteResponseLimit, clients.NewOsDocumentStore(), io.Discard)
+	elapsed := time.Since(started)
+
+	if err == nil {
+		t.Fatal("init should fail on an incomplete response")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("init waited for caller cancellation instead of its configured limit: %v", ctx.Err())
+	}
+	if elapsed > time.Second {
+		t.Fatalf("init took %v, want an error within its configured limit (%v)", elapsed, incompleteResponseLimit)
+	}
+}
+
+func TestUpdateReturnsErrorWithinLimitOnIncompleteMetadata(t *testing.T) {
+	server := incompleteResponseServer(t)
+	cfg := models.UpdateConfig{
+		CurrentVersion: "1.0.0",
+		Platform:       models.Platform{OS: "linux", Arch: "amd64"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	started := time.Now()
+	err := runUpdate(ctx, cfg, models.APIBaseURL(server.URL), incompleteResponseLimit, noopInstaller{}, io.Discard)
+	elapsed := time.Since(started)
+
+	if err == nil {
+		t.Fatal("update should fail on incomplete release metadata")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("update waited for caller cancellation instead of its configured limit: %v", ctx.Err())
+	}
+	if elapsed > time.Second {
+		t.Fatalf("update took %v, want an error within its configured limit (%v)", elapsed, incompleteResponseLimit)
+	}
+}
+
+func incompleteResponseServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{"))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	return server
+}
+
+type noopInstaller struct{}
+
+func (noopInstaller) Install(context.Context, models.ReleaseAsset) error { return nil }
 
 func TestNormalRunIsNotInitCommand(t *testing.T) {
 	if isInitCommand([]string{"determined", "--version"}) {
