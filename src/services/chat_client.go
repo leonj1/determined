@@ -33,12 +33,14 @@ func NewChatClient(locator ChatSessionLocator, connector models.ChatConnector, i
 
 // Ask sends one question and waits for its correlated reply.
 func (c *ChatClient) Ask(ctx context.Context, question string) error {
+	ctx, cancel := c.withTimeout(ctx)
+	defer cancel()
 	connection, err := c.connect(ctx)
 	if err != nil {
 		return err
 	}
 	defer connection.Close() //nolint:errcheck
-	if err := connection.SetDeadline(time.Now().Add(c.timeout)); err != nil {
+	if err := connection.SetDeadline(chatRequestDeadline(ctx, c.timeout)); err != nil {
 		return fmt.Errorf("set chat deadline: %w", err)
 	}
 	request := models.ChatRequest{ID: "1", Type: models.ChatRequestMessage, Text: question}
@@ -59,7 +61,9 @@ func (c *ChatClient) Ask(ctx context.Context, question string) error {
 // Converse subscribes to events and exchanges stdin lines until either side
 // closes. A server close is a clean end to the interactive session.
 func (c *ChatClient) Converse(ctx context.Context) error {
-	connection, err := c.connect(ctx)
+	connectCtx, cancel := c.withTimeout(ctx)
+	connection, err := c.connect(connectCtx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -125,6 +129,22 @@ func (c *ChatClient) connect(ctx context.Context) (models.ChatConnection, error)
 		return nil, fmt.Errorf("connect to chat: %w", err)
 	}
 	return connection, nil
+}
+
+// withTimeout bounds transport setup with the configured timeout while
+// preserving the caller's cancellation and any earlier deadline.
+func (c *ChatClient) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, c.timeout)
+}
+
+func chatRequestDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	if deadline, ok := ctx.Deadline(); ok {
+		return deadline
+	}
+	return time.Now().Add(timeout)
 }
 
 func writeChatRequest(connection models.ChatConnection, request models.ChatRequest) error {

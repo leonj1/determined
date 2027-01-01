@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/url"
 	"strconv"
@@ -94,6 +95,60 @@ func TestChatClientOneShotTimesOutWithoutReply(t *testing.T) {
 
 	if err := client.Ask(context.Background(), "status"); err == nil || !strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("error = %v, want reply timeout", err)
+	}
+}
+
+func TestChatClientOneShotTimesOutDuringStalledHandshake(t *testing.T) {
+	peer := startSilentUpgradePeer(t)
+	defer peer.Close()
+	client := services.NewChatClient(locatorForURL(t, peer.address), clients.NewWebSocketDialer(), strings.NewReader(""), &bytes.Buffer{}, 50*time.Millisecond)
+	result := make(chan error, 1)
+	go func() { result <- client.Ask(context.Background(), "status") }()
+	peer.waitAccepted(t)
+	select {
+	case err := <-result:
+		if err == nil || !(errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timeout")) {
+			t.Fatalf("error = %v, want handshake timeout", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ask hung on a stalled websocket handshake")
+	}
+}
+
+func TestChatClientInteractiveConnectTimesOutDuringStalledHandshake(t *testing.T) {
+	peer := startSilentUpgradePeer(t)
+	defer peer.Close()
+	client := services.NewChatClient(locatorForURL(t, peer.address), clients.NewWebSocketDialer(), strings.NewReader(""), &bytes.Buffer{}, 50*time.Millisecond)
+	result := make(chan error, 1)
+	go func() { result <- client.Converse(context.Background()) }()
+	peer.waitAccepted(t)
+	select {
+	case err := <-result:
+		if err == nil || !(errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timeout")) {
+			t.Fatalf("error = %v, want handshake timeout", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Converse hung on a stalled websocket handshake")
+	}
+}
+
+func TestChatClientInteractiveConnectObservesCancellationDuringStalledHandshake(t *testing.T) {
+	peer := startSilentUpgradePeer(t)
+	defer peer.Close()
+	client := services.NewChatClient(locatorForURL(t, peer.address), clients.NewWebSocketDialer(), strings.NewReader(""), &bytes.Buffer{}, time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- client.Converse(ctx) }()
+	peer.waitAccepted(t)
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Converse hung after context cancellation during a stalled handshake")
 	}
 }
 

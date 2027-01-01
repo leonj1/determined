@@ -2,7 +2,9 @@ package tests
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -100,6 +102,79 @@ func TestWebSocketRejectsUnsupportedFrames(t *testing.T) {
 				t.Fatalf("close frame opcode=%d payload=%v, want code 1003", opcode, payload)
 			}
 		})
+	}
+}
+
+// silentUpgradePeer accepts one TCP connection and sends no HTTP upgrade
+// response, keeping the handshake stalled until the peer is released.
+type silentUpgradePeer struct {
+	address  string
+	accepted chan struct{}
+	listener net.Listener
+	release  chan struct{}
+	done     chan struct{}
+}
+
+func startSilentUpgradePeer(t *testing.T) *silentUpgradePeer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for silent upgrade peer: %v", err)
+	}
+	peer := &silentUpgradePeer{
+		address:  "ws://" + listener.Addr().String() + "/chat",
+		accepted: make(chan struct{}),
+		listener: listener,
+		release:  make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	go func() {
+		defer close(peer.done)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		close(peer.accepted)
+		<-peer.release
+		conn.Close() //nolint:errcheck
+	}()
+	return peer
+}
+
+func (p *silentUpgradePeer) waitAccepted(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not reach the silent upgrade peer")
+	}
+}
+
+func (p *silentUpgradePeer) Close() {
+	close(p.release)
+	p.listener.Close() //nolint:errcheck
+	<-p.done
+}
+
+func TestDialWebSocketReturnsPromptlyWhenStalledHandshakeContextIsCancelled(t *testing.T) {
+	peer := startSilentUpgradePeer(t)
+	defer peer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := clients.DialWebSocket(ctx, peer.address)
+		result <- err
+	}()
+	peer.waitAccepted(t)
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("dial error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("DialWebSocket hung after context cancellation during a stalled handshake")
 	}
 }
 
