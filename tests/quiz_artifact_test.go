@@ -65,12 +65,52 @@ func assertQuizParse(t *testing.T, explanation string, source string, wantError 
 	}
 }
 
+func TestQuizChoicesMustBeDistinct(t *testing.T) {
+	tests := []struct {
+		name      string
+		choices   []string
+		wantError string
+	}{
+		{
+			name:      "exact duplicate",
+			choices:   []string{"CSV", "CSV", "JSON", "XML"},
+			wantError: `quiz question 1: choices must be distinct; "CSV" is repeated`,
+		},
+		{
+			name:      "duplicate with surrounding whitespace",
+			choices:   []string{"CSV", "  CSV\t", "JSON", "XML"},
+			wantError: `quiz question 1: choices must be distinct; "CSV" is repeated`,
+		},
+		{
+			name:      "duplicate with repeated internal whitespace",
+			choices:   []string{"plain text", "plain   text", "JSON", "XML"},
+			wantError: `quiz question 1: choices must be distinct; "plain text" is repeated`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := services.ParseQuiz(
+				buildQuizWithChoicesJSON(t, "Widget behavior", test.choices),
+				"## Widget behavior",
+			)
+			if err == nil || err.Error() != test.wantError {
+				t.Fatalf("error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
 func buildQuizJSON(t *testing.T, source string) string {
+	t.Helper()
+	return buildQuizWithChoicesJSON(t, source, []string{"A", "B", "C", "D"})
+}
+
+func buildQuizWithChoicesJSON(t *testing.T, source string, choices []string) string {
 	t.Helper()
 	questions := make([]models.QuizQuestion, 5)
 	for i := range questions {
 		questions[i] = models.QuizQuestion{
-			Question: "What changed?", Choices: []string{"A", "B", "C", "D"},
+			Question: "What changed?", Choices: append([]string(nil), choices...),
 			CorrectIndex: 0, Rationale: "The explanation says A.", SourceSection: source,
 		}
 	}

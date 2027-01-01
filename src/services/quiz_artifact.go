@@ -121,10 +121,16 @@ func validateQuizQuestion(question models.QuizQuestion, headings headingInventor
 	if len(question.Choices) != 4 || question.CorrectIndex < 0 || question.CorrectIndex > 3 {
 		return fmt.Errorf("must have 4 choices and a correctIndex from 0 through 3")
 	}
+	seen := make(map[string]struct{}, len(question.Choices))
 	for _, choice := range question.Choices {
-		if strings.TrimSpace(choice) == "" {
+		normalized := strings.Join(strings.Fields(choice), " ")
+		if normalized == "" {
 			return fmt.Errorf("choices must be non-empty")
 		}
+		if _, exists := seen[normalized]; exists {
+			return fmt.Errorf("choices must be distinct; %q is repeated", normalized)
+		}
+		seen[normalized] = struct{}{}
 	}
 	return nil
 }
