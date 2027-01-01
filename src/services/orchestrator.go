@@ -1009,14 +1009,16 @@ func (o *Orchestrator) runCompletionReviews(ctx context.Context) (models.Outcome
 // updateDocs runs the completion-phase documentation pass, unless a prior pass
 // already covered the current body of work and only remediation cycles have
 // happened since (see docsCurrent). A user Skip counts as covered: the user
-// waived the pass, so remediation cycles do not re-ask.
+// waived the pass, so remediation cycles do not re-ask. The invocation guards
+// protected protocol files, STEPS.md, and STOP.md so the docs pass cannot
+// weaken the completion prerequisites while editing documentation.
 func (o *Orchestrator) updateDocs(ctx context.Context) invocationResult {
 	if o.docsCurrent() {
 		fmt.Fprintln(o.terminal,
 			"determined: documentation already updated for this work; skipping the docs pass")
 		return invocationResult{outcome: models.OutcomeStopped, succeeded: true}
 	}
-	result := o.invoke(ctx, docsPrompt, "updating project documentation")
+	result := o.invokeDocumentation(ctx, docsPrompt, "updating project documentation")
 	if result.succeeded || result.skipped {
 		o.markDocsUpdated()
 	}
