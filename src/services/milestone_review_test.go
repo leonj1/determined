@@ -67,6 +67,31 @@ func TestMilestoneParserIgnoresTrailerHeadingsInsideFences(t *testing.T) {
 	}
 }
 
+func TestMilestoneParserIgnoresFieldsInsideFences(t *testing.T) {
+	content := "## Milestone 1: first\nGoal: show invoice totals\nWorking state: preserve cents\nRisks retired: none\nDepends on: none\n```markdown\nGoal: sample only\nWorking state: sample output\nRisks retired: sample\nDepends on: sample\n```\n"
+	doc, err := ParseMilestones(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := doc.Milestones[0]
+	if m.Goal != "show invoice totals" {
+		t.Fatalf("fenced example overrode goal: %q", m.Goal)
+	}
+	if m.WorkingState != "preserve cents" {
+		t.Fatalf("fenced example overrode working state: %q", m.WorkingState)
+	}
+	if m.RisksRetired != "none" || m.DependsOn != "none" {
+		t.Fatalf("fenced example overrode other fields: %+v", m)
+	}
+}
+
+func TestMilestoneParserRejectsGoalOnlyInsideFence(t *testing.T) {
+	content := "## Milestone 1: first\n```markdown\nGoal: sample only\nWorking state: sample output\n```\n"
+	if _, err := ParseMilestones(content); err == nil || !strings.Contains(err.Error(), "missing Goal") {
+		t.Fatalf("expected missing Goal error for fenced-only goal, got %v", err)
+	}
+}
+
 func TestMilestoneTransitionsReturnIndependentState(t *testing.T) {
 	doc, err := ParseMilestones("## Milestone 1: first\nGoal: ship\nWorking state: works\nRisks retired: none\nDepends on: none\n")
 	if err != nil {
