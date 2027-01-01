@@ -2,6 +2,8 @@ package tests
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -115,5 +117,107 @@ func TestWebSocketRejectsOversizedFrameBeforeReadingPayload(t *testing.T) {
 	opcode, payload := readRawFrame(t, reader)
 	if opcode != 0x08 || len(payload) < 2 || binary.BigEndian.Uint16(payload[:2]) != 1009 {
 		t.Fatalf("close frame opcode=%d payload=%v, want code 1009", opcode, payload)
+	}
+}
+
+func TestWebSocketCloseInterruptsStalledWrite(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for stalled peer: %v", err)
+	}
+	defer listener.Close()
+
+	type dialResult struct {
+		connection *clients.WebSocketConn
+		err        error
+	}
+	dialed := make(chan dialResult, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		connection, err := clients.DialWebSocket(ctx, "ws://"+listener.Addr().String())
+		dialed <- dialResult{connection: connection, err: err}
+	}()
+
+	peer, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("accept stalled peer: %v", err)
+	}
+	defer peer.Close()
+	if tcpPeer, ok := peer.(*net.TCPConn); ok {
+		if err := tcpPeer.SetReadBuffer(1024); err != nil {
+			t.Fatalf("shrink peer receive buffer: %v", err)
+		}
+	}
+	peerReader := bufio.NewReader(peer)
+	request, err := http.ReadRequest(peerReader)
+	if err != nil {
+		t.Fatalf("read client handshake: %v", err)
+	}
+	response := fmt.Sprintf("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", clients.WebSocketAcceptKey(request.Header.Get("Sec-WebSocket-Key")))
+	if _, err := io.WriteString(peer, response); err != nil {
+		t.Fatalf("write server handshake: %v", err)
+	}
+	result := <-dialed
+	if result.err != nil {
+		t.Fatalf("dial websocket: %v", result.err)
+	}
+	connection := result.connection
+	defer func() {
+		peer.Close()
+		connection.Close() //nolint:errcheck
+	}()
+
+	writes := make(chan error, 1)
+	go func() {
+		payload := bytes.Repeat([]byte("x"), 1<<20)
+		for i := 0; i < 32; i++ {
+			if err := connection.WriteText(payload); err != nil {
+				writes <- err
+				return
+			}
+		}
+		writes <- nil
+	}()
+	select {
+	case err := <-writes:
+		t.Fatalf("large writes completed before close: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- connection.Close() }()
+	closeReturned := false
+	select {
+	case <-closed:
+		closeReturned = true
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	var writeErr error
+	writeReturned := false
+	if closeReturned {
+		select {
+		case writeErr = <-writes:
+			writeReturned = true
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	peer.Close()
+	if !closeReturned {
+		<-closed
+	}
+	if !writeReturned {
+		writeErr = <-writes
+	}
+
+	if !closeReturned {
+		t.Fatal("Close blocked behind a stalled WriteText instead of closing the socket")
+	}
+	if !writeReturned {
+		t.Fatal("Close did not interrupt the stalled WriteText")
+	}
+	if writeErr == nil {
+		t.Fatal("stalled WriteText completed without an error after Close")
 	}
 }
