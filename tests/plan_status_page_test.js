@@ -208,6 +208,51 @@ test("fixed prompt choices submit stable values and close only after snapshot cl
   assert(!browser.registry.get("prompt-modal").classList.contains("open"));
 });
 
+test("a stall choice submits the active prompt id", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.stallFetches = [];
+    fetch = (path, options) => {
+      stallFetches.push({ path, options });
+      return Promise.resolve({ ok: true, status: 202 });
+    };
+    renderStallModal({
+      awaitingStallChoice: true,
+      stallChoiceId: 17,
+      stallChoicePrompt: "Export receipt",
+      stallChoiceOptions: [{
+        decision: "accept-worker",
+        title: "Accept the worker",
+        synopsis: "Trust the worker",
+      }],
+    });
+  `);
+  const first = collectDescendants(browser.registry.get("stall-options"))
+    .filter((node) => node.tagName === "BUTTON").at(-1);
+  first.listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(browser.run(`stallFetches[0].path`), "/stall/choice");
+  assert.equal(browser.run(`stallFetches[0].options.body`),
+    '{"id":17,"decision":"accept-worker","comment":""}');
+
+  browser.run(`renderStallModal({
+    awaitingStallChoice: true,
+    stallChoiceId: 18,
+    stallChoicePrompt: "Import receipt",
+    stallChoiceOptions: [{
+      decision: "hold-reviewer",
+      title: "Hold for the reviewer",
+      synopsis: "Trust the reviewer",
+    }],
+  })`);
+  const second = collectDescendants(browser.registry.get("stall-options"))
+    .filter((node) => node.tagName === "BUTTON").at(-1);
+  second.listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(browser.run(`stallFetches[1].options.body`),
+    '{"id":18,"decision":"hold-reviewer","comment":""}');
+});
+
 test("heading ids use the requested document anchor contract", () => {
   const browser = createPageEnvironment();
   const plain = browser.run(`markdownToHtml("## Widget behavior")`);

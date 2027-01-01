@@ -44,7 +44,10 @@ type PlanStatusService struct {
 	// stallChoice carries the page's tiebreak verdict to an execute run parked
 	// in AwaitStallChoice. It is non-nil only while a run is blocked on the
 	// modal, so SubmitStallChoice can tell whether a wait is pending.
-	stallChoice chan models.StallGuidance
+	// stallChoiceID is the unique ID of the prompt currently published, used to
+	// reject delayed responses meant for an earlier stall without consuming it.
+	stallChoice   chan models.StallGuidance
+	stallChoiceID models.PromptID
 
 	nextPromptID   models.PromptID
 	promptResponse chan models.PromptResponse
@@ -368,34 +371,40 @@ func (s *PlanStatusService) requestTaskAction(action models.TaskAction) bool {
 // modal flag is always cleared before returning.
 func (s *PlanStatusService) AwaitStallChoice(ctx context.Context, prompt models.StallPrompt) models.StallGuidance {
 	ch := make(chan models.StallGuidance, 1)
-	s.openStallChoice(ch, prompt)
-	defer s.closeStallChoice()
+	prompt = s.openStallChoice(ch, prompt)
+	defer s.closeStallChoice(prompt.ID)
 	select {
 	case <-ctx.Done():
-		return models.StallGuidance{Decision: models.StallDecisionCancel}
+		return models.StallGuidance{ID: prompt.ID, Decision: models.StallDecisionCancel}
 	case guidance := <-ch:
 		return guidance
 	}
 }
 
-func (s *PlanStatusService) openStallChoice(ch chan models.StallGuidance, prompt models.StallPrompt) {
-	s.mu.Lock()
-	s.stallChoice = ch
-	s.mu.Unlock()
+func (s *PlanStatusService) openStallChoice(ch chan models.StallGuidance, prompt models.StallPrompt) models.StallPrompt {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
+		s.nextPromptID++
+		prompt.ID = s.nextPromptID
+		s.stallChoice = ch
+		s.stallChoiceID = prompt.ID
 		st.AwaitingStallChoice = true
+		st.StallChoiceID = prompt.ID
 		st.StallChoicePrompt = prompt.StepTitle
 		st.StallChoiceOptions = prompt.Options
 		return st
 	})
+	return prompt
 }
 
-func (s *PlanStatusService) closeStallChoice() {
-	s.mu.Lock()
-	s.stallChoice = nil
-	s.mu.Unlock()
+func (s *PlanStatusService) closeStallChoice(id models.PromptID) {
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
+		if s.stallChoiceID != id {
+			return st
+		}
+		s.stallChoice = nil
+		s.stallChoiceID = 0
 		st.AwaitingStallChoice = false
+		st.StallChoiceID = 0
 		st.StallChoicePrompt = ""
 		st.StallChoiceOptions = nil
 		return st
@@ -403,17 +412,19 @@ func (s *PlanStatusService) closeStallChoice() {
 }
 
 // SubmitStallChoice delivers the page's verdict to a run parked in
-// AwaitStallChoice, reporting whether a wait was pending to receive it.
-func (s *PlanStatusService) SubmitStallChoice(decision models.StallDecision, comment string) bool {
+// AwaitStallChoice, reporting whether a wait was pending for this exact prompt.
+// A delayed response for an earlier prompt is rejected without consuming the
+// current stall prompt.
+func (s *PlanStatusService) SubmitStallChoice(guidance models.StallGuidance) bool {
 	s.mu.Lock()
 	ch := s.stallChoice
-	if ch == nil {
+	if ch == nil || guidance.ID != s.stallChoiceID {
 		s.mu.Unlock()
 		return false
 	}
 	s.stallChoice = nil
 	s.mu.Unlock()
-	ch <- models.StallGuidance{Decision: decision, Comment: comment}
+	ch <- guidance
 	return true
 }
 
