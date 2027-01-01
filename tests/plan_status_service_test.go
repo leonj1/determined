@@ -611,6 +611,79 @@ func TestPlanStatusServiceReportsQuizFailure(t *testing.T) {
 	}
 }
 
+// quizRetryService returns a service whose execution finished and whose
+// explanation succeeded but quiz generation failed, the state a failed quiz
+// invocation leaves behind.
+func quizRetryService() *services.PlanStatusService {
+	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
+	service.StartExecution()
+	service.FinishExecution(false)
+	service.StartExplanation()
+	service.SetExplanation("The change keeps execution visible.")
+	service.FinishExplanation(true)
+	service.StartQuiz()
+	service.FinishQuiz(false)
+	return service
+}
+
+func TestUserCanRetryQuizAfterQuizGenerationFails(t *testing.T) {
+	service := quizRetryService()
+
+	service.RequestExplain()
+
+	snapshot := service.Snapshot()
+	if snapshot.ExplainPhase != models.ExplainPhaseSucceeded {
+		t.Errorf("explainPhase = %q, want succeeded; the retry must reuse the explanation", snapshot.ExplainPhase)
+	}
+	if snapshot.QuizPhase != models.QuizPhaseRunning {
+		t.Errorf("quizPhase = %q, want running after a retry request", snapshot.QuizPhase)
+	}
+	select {
+	case <-service.ExplainSignal():
+	default:
+		t.Fatal("explain signal empty after a quiz retry request")
+	}
+}
+
+func TestRequestExplainIgnoresRetryAfterQuizSucceeded(t *testing.T) {
+	service := quizRetryService()
+	service.StartQuiz()
+	service.SetQuiz([]models.QuizQuestion{{
+		Question: "What changed?", Choices: []string{"A", "B", "C", "D"},
+		CorrectIndex: 2, Rationale: "C describes the diff.", SourceSection: "Status reporting",
+	}})
+	service.FinishQuiz(true)
+
+	service.RequestExplain()
+
+	snapshot := service.Snapshot()
+	if snapshot.QuizPhase != models.QuizPhaseSucceeded {
+		t.Errorf("quizPhase = %q, want succeeded", snapshot.QuizPhase)
+	}
+	select {
+	case <-service.ExplainSignal():
+		t.Fatal("explain signal fired after the quiz already succeeded")
+	default:
+	}
+}
+
+func TestRequestExplainIgnoresSecondRetryWhileQuizIsRunning(t *testing.T) {
+	service := quizRetryService()
+	service.RequestExplain()
+	<-service.ExplainSignal()
+
+	service.RequestExplain()
+
+	if phase := service.Snapshot().QuizPhase; phase != models.QuizPhaseRunning {
+		t.Errorf("quizPhase = %q, want running", phase)
+	}
+	select {
+	case <-service.ExplainSignal():
+		t.Fatal("explain signal fired a second time while the quiz retry was running")
+	default:
+	}
+}
+
 func TestPlanStatusServiceQuizJSONUsesPublicFieldNames(t *testing.T) {
 	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
 	service.SetQuiz([]models.QuizQuestion{{
