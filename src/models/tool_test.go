@@ -27,7 +27,7 @@ func TestSelectedToolRunsTheRightCommand(t *testing.T) {
 		{"droid", `droid exec "do the work" --auto high --output-format json`},
 		{"pi", `pi -p "do the work"`},
 		{"claude", `claude -p "do the work" --permission-mode acceptEdits --output-format stream-json --verbose`},
-		{"grok", `grok -p "do the work" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json`},
+		{"grok", `grok -p "do the work" --always-approve --no-auto-update --no-alt-screen --output-format plain`},
 	}
 	for _, c := range cases {
 		tool, err := models.SelectTool(models.ToolName(c.tool), models.ToolOptions{})
@@ -50,7 +50,7 @@ func TestSelectedDroidClaudeAndGrokCanOverrideTheModel(t *testing.T) {
 	}{
 		{"droid", `droid exec "do the work" --auto high --output-format json --model claude-opus-4-7`},
 		{"claude", `claude -p "do the work" --permission-mode acceptEdits --output-format stream-json --verbose --model opus`},
-		{"grok", `grok -p "do the work" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json --model grok-4.7`},
+		{"grok", `grok -p "do the work" --always-approve --no-auto-update --no-alt-screen --output-format plain --model grok-4.7`},
 	}
 	modelsByTool := map[string]models.ModelID{
 		"droid":  "claude-opus-4-7",

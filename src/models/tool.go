@@ -103,9 +103,12 @@ func (t ClaudeTool) Invocation(prompt string) Invocation {
 
 // GrokTool runs the Grok Build CLI in headless mode so each determined
 // iteration is one independent prompt, matching claude and pi:
-// `grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format streaming-json`.
+// `grok -p "<prompt>" --always-approve --no-auto-update --no-alt-screen --output-format plain`.
 // --always-approve is required because unattended runs cannot answer permission
 // prompts. --no-auto-update skips background update checks in automation.
+// --output-format plain is required because audit, tie-breaker, and specialist
+// parsers read line-oriented markers such as "VERDICT: SATISFIED"; grok's
+// streaming-json splits that text across NDJSON chunks.
 // The prompt stays at Args[1] so constrainedInvocation can append instructions.
 type GrokTool struct {
 	Model ModelID
@@ -123,7 +126,7 @@ func (t GrokTool) Invocation(prompt string) Invocation {
 		"--always-approve",
 		"--no-auto-update",
 		"--no-alt-screen",
-		"--output-format", "streaming-json",
+		"--output-format", "plain",
 	}
 	return Invocation{Binary: "grok", Args: withModel(args, t.Model)}
 }
