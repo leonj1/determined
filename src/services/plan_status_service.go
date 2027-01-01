@@ -673,6 +673,12 @@ func (s *PlanStatusService) LogsSince(since models.LogSequence, limit models.Log
 	return s.logs.Since(since, limit)
 }
 
+// LogLines returns every retained output line in sequence order from one
+// buffer lock acquisition.
+func (s *PlanStatusService) LogLines() []models.LogLine {
+	return s.logs.Dump()
+}
+
 // LogsBefore returns a bounded batch of persisted output lines ending just
 // before a sequence, for the page's backwards paging. It fails when no history
 // is configured or when persistence has previously failed.

@@ -48,6 +48,12 @@ func (s *chatStatusSource) LogsSince(models.LogSequence, models.LogBatchSize) mo
 	return s.logBatch
 }
 
+func (s *chatStatusSource) LogLines() []models.LogLine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]models.LogLine{}, s.logBatch.Lines...)
+}
+
 func (s *chatStatusSource) publish(snapshot models.PlanSessionStatus) {
 	s.mu.Lock()
 	s.snapshot = snapshot

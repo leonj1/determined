@@ -56,6 +56,10 @@ func (f *fakePlanStatusSource) LogsSince(since models.LogSequence, limit models.
 	return f.logBatch
 }
 
+func (f *fakePlanStatusSource) LogLines() []models.LogLine {
+	return append([]models.LogLine{}, f.logBatch.Lines...)
+}
+
 func (f *fakePlanStatusSource) LogsBefore(before models.LogSequence, limit models.LogBatchSize) (models.LogBatch, error) {
 	f.beforeSeq = before
 	f.beforeLimit = limit
