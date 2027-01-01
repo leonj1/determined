@@ -515,9 +515,15 @@ func sizeFindings(plan, steps, tests string) []string {
 	if cap > 0 && stepCount > cap {
 		findings = append(findings, fmt.Sprintf("BLOCKING: %d steps exceeds the %s cap of %d", stepCount, size, cap))
 	}
-	testCount := NewTestsDocument(tests).TestCount()
+	testsDoc := NewTestsDocument(tests)
+	testCount := testsDoc.TestCount()
 	if (size == models.PlanSizeTrivial || size == models.PlanSizeSmall) && testCount > 1 {
 		findings = append(findings, fmt.Sprintf("BLOCKING: %d tests exceeds the %s limit of 1", testCount, size))
+	}
+	if missing := missingRequiredTestFormats(size, testsDoc); len(missing) > 0 {
+		findings = append(findings, fmt.Sprintf(
+			"BLOCKING: TESTS.md for a %s plan is missing required test format(s): %s",
+			size, strings.Join(missing, ", ")))
 	}
 	return findings
 }
@@ -851,52 +857,110 @@ func (o *PlanOrchestrator) planDrafted() bool {
 
 // ensureTests backfills the recommended journey/BDD tests when the plan and
 // steps exist but the tests file is missing, so planning never completes
-// without them. Every journey test must carry a mermaid sequence diagram; a
-// tests file missing one triggers one regeneration pass before stalling.
+// without them. Every journey test must carry a mermaid sequence diagram, and
+// medium and large plans must include both a journey test and a Gherkin
+// scenario; missing formats trigger one regeneration pass before stalling.
 // It reports whether the loop should stop.
 func (o *PlanOrchestrator) ensureTests(ctx context.Context) (models.Outcome, bool) {
 	if o.cfg.Milestones {
 		return models.OutcomePlanReady, false
 	}
 	for pass := 0; pass < 2; pass++ {
-		missing, outcome, stop := o.testDiagramFindings(ctx)
+		findings, outcome, stop := o.testFindings(ctx)
 		if stop {
 			return outcome, stop
 		}
-		if len(missing) == 0 {
+		if findings.complete() {
 			return o.ensureAlignment(ctx)
 		}
 		if pass+1 >= 2 {
-			break
+			o.reportMissingTestFormats(findings, false)
+			return models.OutcomePlanStalled, true
 		}
-		fmt.Fprintf(o.terminal,
-			"determined: %d journey test(s) missing a sequence diagram in %s; regenerating\n",
-			len(missing), o.cfg.TestsFile)
+		o.reportMissingTestFormats(findings, true)
 		o.files.Remove(o.cfg.TestsFile)
 	}
-	fmt.Fprintf(o.terminal,
-		"determined: journey tests in %s still lack sequence diagrams\n", o.cfg.TestsFile)
 	return models.OutcomePlanStalled, true
 }
 
-func (o *PlanOrchestrator) testDiagramFindings(ctx context.Context) ([]string, models.Outcome, bool) {
+// testFindings collects the missing diagram and required-format problems in
+// TESTS.md for the current plan size.
+type testFindings struct {
+	missingDiagrams []string
+	missingFormats  []string
+	size            models.PlanSize
+}
+
+func (f testFindings) complete() bool {
+	return len(f.missingDiagrams) == 0 && len(f.missingFormats) == 0
+}
+
+func (o *PlanOrchestrator) testFindings(ctx context.Context) (testFindings, models.Outcome, bool) {
 	if outcome, stop := o.produceTests(ctx); stop {
-		return nil, outcome, true
+		return testFindings{}, outcome, true
 	}
 	doc, size, err := o.testsDocumentAndSize()
 	if err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not read %s: %v\n", o.cfg.TestsFile, err)
-		return nil, models.OutcomePlanStalled, true
+		return testFindings{}, models.OutcomePlanStalled, true
 	}
-	if !journeyDiagramsRequired(size, doc) {
-		return nil, models.OutcomePlanReady, false
+	findings := testFindings{size: size, missingFormats: missingRequiredTestFormats(size, doc)}
+	if journeyDiagramsRequired(size, doc) {
+		findings.missingDiagrams = doc.JourneyTestsMissingDiagrams()
 	}
-	return doc.JourneyTestsMissingDiagrams(), models.OutcomePlanReady, false
+	return findings, models.OutcomePlanReady, false
 }
 
+// reportMissingTestFormats prints the problems found in TESTS.md. A
+// regenerating report keeps the legacy diagram notice intact; a final report
+// explains what still prevents the plan from completing.
+func (o *PlanOrchestrator) reportMissingTestFormats(findings testFindings, regenerating bool) {
+	if len(findings.missingDiagrams) > 0 {
+		if regenerating {
+			fmt.Fprintf(o.terminal,
+				"determined: %d journey test(s) missing a sequence diagram in %s; regenerating\n",
+				len(findings.missingDiagrams), o.cfg.TestsFile)
+		} else {
+			fmt.Fprintf(o.terminal,
+				"determined: journey tests in %s still lack sequence diagrams\n", o.cfg.TestsFile)
+		}
+	}
+	if len(findings.missingFormats) == 0 {
+		return
+	}
+	formatList := strings.Join(findings.missingFormats, ", ")
+	if regenerating {
+		fmt.Fprintf(o.terminal,
+			"determined: %s is missing required test format(s) for a %s plan: %s; regenerating\n",
+			o.cfg.TestsFile, findings.size, formatList)
+		return
+	}
+	fmt.Fprintf(o.terminal,
+		"determined: %s still lacks required test format(s) for a %s plan: %s\n",
+		o.cfg.TestsFile, findings.size, formatList)
+}
+
+// journeyDiagramsRequired reports whether every journey test needs a diagram.
+// Trivial and small plans may carry one Gherkin-only test with no journey test.
 func journeyDiagramsRequired(size models.PlanSize, doc TestsDocument) bool {
 	lean := size == models.PlanSizeTrivial || size == models.PlanSizeSmall
 	return !lean || doc.HasJourneyTest()
+}
+
+// missingRequiredTestFormats lists the formats a medium or large plan must
+// include in TESTS.md. Smaller plans may be Gherkin-only.
+func missingRequiredTestFormats(size models.PlanSize, doc TestsDocument) []string {
+	if size != models.PlanSizeMedium && size != models.PlanSizeLarge {
+		return nil
+	}
+	missing := []string{}
+	if !doc.HasJourneyTest() {
+		missing = append(missing, "a journey test")
+	}
+	if !doc.HasGherkinScenario() {
+		missing = append(missing, "a Gherkin scenario")
+	}
+	return missing
 }
 
 func (o *PlanOrchestrator) testsDocumentAndSize() (TestsDocument, models.PlanSize, error) {
