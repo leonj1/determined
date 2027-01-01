@@ -1012,18 +1012,24 @@
       .replace(/^-+|-+$/g, "");
   }
 
-  function uniqueHeadingSlug(headingText, counts) {
-    const slug = slugify(headingText) || "section";
-    counts[slug] = (counts[slug] || 0) + 1;
-    return slug + (counts[slug] > 1 ? "-" + counts[slug] : "");
+  function uniqueHeadingSlug(headingText, usedIds) {
+    const base = slugify(headingText) || "section";
+    let slug = base;
+    let suffix = 2;
+    while (usedIds.has(slug)) {
+      slug = base + "-" + suffix;
+      suffix += 1;
+    }
+    usedIds.add(slug);
+    return slug;
   }
 
-  function headingIdAttribute(options, level, headingText, counts) {
+  function headingIdAttribute(options, level, headingText, usedIds) {
     if (!options.headingIds) return "";
     const levels = options.headingLevels || [2];
     if (!levels.includes(level)) return "";
     const prefix = options.headingPrefix || "explain--";
-    return ' id="' + prefix + uniqueHeadingSlug(headingText, counts) + '"';
+    return ' id="' + prefix + uniqueHeadingSlug(headingText, usedIds) + '"';
   }
 
   // Body markdown renders through a fresh marked instance per call. Renderer
@@ -1043,7 +1049,7 @@
   }
 
   function markdownToHtml(text, options = {}) {
-    const headingCounts = {};
+    const usedHeadingIds = new Set();
     const md = new marked.Marked({ gfm: true });
     md.use({
       renderer: {
@@ -1055,10 +1061,10 @@
           const depth = token.depth;
           // Only top-level ATX headings get ids: planSections scans top-level
           // ATX lines, so nested (blockquote/list) headings must neither take
-          // an id nor advance the shared dedup counter.
+          // an id nor advance the shared used-id set.
           const isAtx = /^#/.test((token.raw || "").trimStart());
           const eligible = token.plansectionEligible === true && isAtx;
-          const id = headingIdAttribute(options, eligible ? depth : 0, token.text, headingCounts);
+          const id = headingIdAttribute(options, eligible ? depth : 0, token.text, usedHeadingIds);
           return "<h" + depth + id + ">" + this.parser.parseInline(token.tokens) + "</h" + depth + ">";
         },
         link(token) {
@@ -1102,17 +1108,17 @@
 
   // Sections come from marked's block lexer — the same lexer markdownToHtml
   // renders with — so both sides agree on what is fenced code (```, ~~~, and
-  // 1-3-space-indented fences) and the shared-slug counters stay in lockstep.
+  // 1-3-space-indented fences) and share the same used-id deduplication.
   function planSections(text) {
     const sections = [];
-    const counts = {};
+    const usedIds = new Set();
     const tokens = new marked.Marked({ gfm: true }).lexer(unflattenTables(text || ""));
     for (const token of tokens) {
       if (token.type !== "heading") continue;
       if (token.depth < 2 || token.depth > 4) continue;
       if (!/^#/.test(token.raw.trimStart())) continue;
       sections.push({
-        id: "plan--" + uniqueHeadingSlug(token.text, counts),
+        id: "plan--" + uniqueHeadingSlug(token.text, usedIds),
         level: token.depth,
         title: token.text,
       });
