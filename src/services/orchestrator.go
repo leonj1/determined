@@ -1402,6 +1402,10 @@ func execStopReasonAdvice(outcome models.Outcome, cfg models.Config) (string, st
 
 func (o *Orchestrator) explainRun(ctx context.Context) {
 	o.status.StartExplanation()
+	if !clearStaleArtifact(o.files, o.terminal, o.cfg.ExplanationFile) {
+		o.status.FinishExplanation(false)
+		return
+	}
 	result := o.invoke(ctx, explainPrompt(o.cfg), "explaining the changes")
 	if !result.succeeded {
 		o.status.FinishExplanation(false)
@@ -1440,6 +1444,9 @@ func (o *Orchestrator) quizRun(ctx context.Context, explanation string) {
 }
 
 func (o *Orchestrator) quizContent(ctx context.Context, prompt string) (string, bool) {
+	if !clearStaleArtifact(o.files, o.terminal, o.cfg.QuizFile) {
+		return "", false
+	}
 	result := o.invoke(ctx, prompt, "writing the quiz")
 	if !result.succeeded {
 		return "", false
