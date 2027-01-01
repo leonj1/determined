@@ -117,7 +117,7 @@ func (o *MilestoneOrchestrator) verify(ctx context.Context, doc *MilestoneDocume
 		return models.OutcomeDroidFailed
 	}
 	o.phase(m.Number, len(doc.Milestones), state.PlanRevision, "verify")
-	verdict := o.invoke(ctx, verifyMilestonePrompt(m, o.build(ctx)), "PASS", "REPLAN")
+	verdict, _ := o.invoke(ctx, verifyMilestonePrompt(m, o.build(ctx)), "PASS", "REPLAN")
 	if verdict.Token != "PASS" {
 		return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
 	}
@@ -208,9 +208,12 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 		if err := o.files.Remove(o.cfg.StepsFile); err != nil {
 			return models.OutcomeDroidFailed
 		}
-		o.invoke(ctx, elaboratePrompt(m, s.PlanRevision))
+		if _, err := o.invoke(ctx, elaboratePrompt(m, s.PlanRevision)); err != nil {
+			fmt.Fprintf(o.terminal, "determined: milestone %d elaboration failed: %v\n", m.Number, err)
+			return models.OutcomeDroidFailed
+		}
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "intent-check")
-		g := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
+		g, _ := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
 		if g.Token == "PASS" {
 			*s = ApproveIntent(*s, m.Number)
 			if !o.saveState(*s) {
@@ -237,7 +240,7 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 }
 
 // invoke runs one planning-tool prompt and parses an optional structured verdict.
-func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted ...string) GateVerdict {
+func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted ...string) (GateVerdict, error) {
 	var b bytes.Buffer
 	inv := models.Invocation{}
 	if o.cfg.PlanTool != nil {
@@ -247,16 +250,16 @@ func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted .
 		inv = o.cfg.Tool.Invocation(p)
 	}
 	if e := o.runner.Run(ctx, inv, &b); e != nil {
-		return GateVerdict{}
+		return GateVerdict{}, e
 	}
 	if len(accepted) == 0 {
-		return GateVerdict{Token: "PASS"}
+		return GateVerdict{Token: "PASS"}, nil
 	}
 	g, ok := ParseGateVerdict(b.String(), accepted...)
 	if !ok {
-		return GateVerdict{}
+		return GateVerdict{}, nil
 	}
-	return g
+	return g, nil
 }
 
 // replan asks the planning tool to revise the current and later milestones.
