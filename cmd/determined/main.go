@@ -695,7 +695,7 @@ func startStatusSession(status *services.PlanStatusService, clock services.Clock
 	}
 	locator, located := sessionLocator()
 	if located {
-		locator.Remember(models.SessionRecord{PID: os.Getpid(), Port: server.Port()}) //nolint:errcheck // -link is a convenience; planning proceeds regardless
+		locator.Remember(models.SessionRecord{PID: os.Getpid(), Port: server.Port(), Host: server.Host()}) //nolint:errcheck // -link is a convenience; planning proceeds regardless
 	}
 	fmt.Fprintf(os.Stdout, "determined: status page at %s\n", server.URL())
 	fmt.Fprintf(os.Stdout, "determined: recover this link later with `determined -link`\n")

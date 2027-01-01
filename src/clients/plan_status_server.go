@@ -262,7 +262,8 @@ func loopbackName(name string) bool {
 	case "localhost", statusServerLoopbackHost, "::1":
 		return true
 	}
-	return false
+	ip := net.ParseIP(name)
+	return ip != nil && ip.IsLoopback()
 }
 
 // allowedOrigin admits an absent Origin (non-browser clients such as the CLI
@@ -309,12 +310,18 @@ func (s *PlanStatusServer) routes() *http.ServeMux {
 	return mux
 }
 
-// URL returns the address browsers should open. The server listens on
-// loopback by default, so the printed host is localhost; only when the caller
-// opted into a wider bind via WithBindHost can remote users substitute the
-// machine's external IP with the same port. Valid only after Start.
+// URL returns the address browsers should open. A listener bound to a
+// specific address advertises that address; a wildcard bind advertises
+// localhost so the link remains usable on this machine. Valid only after Start.
 func (s *PlanStatusServer) URL() string {
-	return fmt.Sprintf("http://localhost:%d/", s.Port())
+	return fmt.Sprintf("http://%s/", net.JoinHostPort(s.Host(), strconv.Itoa(s.Port())))
+}
+
+// Host returns the host to advertise and record for this listener: the
+// specific bind address when one was configured, or localhost for a wildcard
+// bind.
+func (s *PlanStatusServer) Host() string {
+	return models.URLHost(s.host)
 }
 
 // Port returns the bound port. Valid only after Start.

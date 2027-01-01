@@ -101,6 +101,29 @@ func TestLocateConfirmsLiveSession(t *testing.T) {
 	}
 }
 
+// TestLocateUsesRecordedBindHost proves discovery probes the address the
+// listener was actually bound to, not a hardcoded localhost.
+func TestLocateUsesRecordedBindHost(t *testing.T) {
+	records := &fakeSessionRecordStore{record: models.SessionRecord{PID: 4242, Port: 8931, Host: "127.0.0.2"}, present: true}
+	processes := &fakeProcessProbe{alive: map[int]bool{4242: true}}
+	pages := &fakeStatusPageProbe{serving: map[string]bool{"http://127.0.0.2:8931/": true}}
+
+	link, err := services.NewSessionLocator(records, processes, pages).Locate()
+
+	if err != nil {
+		t.Fatalf("Locate() error = %v, want nil", err)
+	}
+	if link.URL != "http://127.0.0.2:8931/" {
+		t.Errorf("URL = %q, want %q", link.URL, "http://127.0.0.2:8931/")
+	}
+	if len(pages.asked) != 1 || pages.asked[0] != "http://127.0.0.2:8931/" {
+		t.Errorf("page probe asked %v, want exactly [http://127.0.0.2:8931/]", pages.asked)
+	}
+	if records.clears != 0 {
+		t.Errorf("Clear called %d times, want 0 for a confirmed session", records.clears)
+	}
+}
+
 // TestLocateRejectsDeadProcess proves a record naming a dead process yields no
 // link, is discarded, and never reaches the network probe.
 func TestLocateRejectsDeadProcess(t *testing.T) {

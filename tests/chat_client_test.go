@@ -65,6 +65,27 @@ func TestChatClientInteractivePrintsRepliesBeforeEOFClose(t *testing.T) {
 	}
 }
 
+func TestChatClientConnectsToSpecificBoundAddress(t *testing.T) {
+	source := newChatStatusSource(chatSnapshot())
+	clock := serverClock{t: time.Now()}
+	server := clients.NewPlanStatusServer(source, &fakeAnnotationSink{}, &fakeImplementSink{}, clock).
+		WithBindHost("127.0.0.2").
+		WithChatResponder(services.NewChatService(source, clock))
+	if err := server.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	defer shutdown(t, server)
+
+	var output bytes.Buffer
+	client := services.NewChatClient(locatorForURL(t, server.URL()), clients.NewWebSocketDialer(), strings.NewReader(""), &output, time.Second)
+	if err := client.Ask(context.Background(), "status"); err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+	if !strings.Contains(output.String(), "execution running") {
+		t.Fatalf("output = %q, want status reply", output.String())
+	}
+}
+
 func TestChatClientReportsMissingSession(t *testing.T) {
 	client := services.NewChatClient(fixedChatLocator{err: services.ErrNoSession}, clients.NewWebSocketDialer(), strings.NewReader(""), &bytes.Buffer{}, time.Second)
 	if err := client.Ask(context.Background(), "status"); err != services.ErrNoSession {

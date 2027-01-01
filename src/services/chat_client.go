@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,12 +122,29 @@ func (c *ChatClient) connect(ctx context.Context) (models.ChatConnection, error)
 	if err != nil {
 		return nil, err
 	}
-	address := models.ChatURL(fmt.Sprintf("ws://localhost:%d/chat", link.Port))
-	connection, err := c.connector.Connect(ctx, address)
+	connection, err := c.connector.Connect(ctx, chatEndpoint(link))
 	if err != nil {
 		return nil, fmt.Errorf("connect to chat: %w", err)
 	}
 	return connection, nil
+}
+
+// chatEndpoint derives the WebSocket endpoint from the located status-page URL,
+// preserving the bound host while falling back to localhost for bare links.
+func chatEndpoint(link models.SessionLink) models.ChatURL {
+	scheme := "ws"
+	host := "localhost"
+	port := link.Port
+	if parsed, err := url.Parse(link.URL); err == nil && parsed.Host != "" {
+		host = parsed.Hostname()
+		if parsed.Port() != "" {
+			port, _ = strconv.Atoi(parsed.Port())
+		}
+		if parsed.Scheme == "https" {
+			scheme = "wss"
+		}
+	}
+	return models.ChatURL(fmt.Sprintf("%s://%s/chat", scheme, net.JoinHostPort(host, strconv.Itoa(port))))
 }
 
 func writeChatRequest(connection models.ChatConnection, request models.ChatRequest) error {

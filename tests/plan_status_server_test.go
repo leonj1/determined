@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -126,8 +127,8 @@ func TestPlanStatusServerContract(t *testing.T) {
 	defer shutdown(t, server)
 
 	url := server.URL()
-	if !strings.HasPrefix(url, "http://localhost:") {
-		t.Fatalf("url = %q, want localhost address", url)
+	if want := fmt.Sprintf("http://127.0.0.1:%d/", server.Port()); url != want {
+		t.Fatalf("url = %q, want bound address %q", url, want)
 	}
 
 	assertPageServed(t, url)

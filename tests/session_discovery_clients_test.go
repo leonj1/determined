@@ -44,6 +44,40 @@ func TestFileSessionRecordStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// TestFileSessionRecordStorePersistsBindHostAndLoadsLegacyRecords proves the
+// recorded bind host survives the file boundary while older records without
+// one still fall back to localhost.
+func TestFileSessionRecordStorePersistsBindHostAndLoadsLegacyRecords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	store := clients.NewFileSessionRecordStore(path)
+
+	if err := store.Save(models.SessionRecord{PID: 321, Port: 5150, Host: "127.0.0.2"}); err != nil {
+		t.Fatalf("Save() error = %v, want nil", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil", err)
+	}
+	if loaded != (models.SessionRecord{PID: 321, Port: 5150, Host: "127.0.0.2"}) {
+		t.Fatalf("loaded = %+v, want recorded bind host", loaded)
+	}
+	if got := loaded.URLFor(); got != "http://127.0.0.2:5150/" {
+		t.Fatalf("URLFor() = %q, want %q", got, "http://127.0.0.2:5150/")
+	}
+
+	legacyPath := filepath.Join(t.TempDir(), "session.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"pid":321,"port":5150}`), 0o644); err != nil {
+		t.Fatalf("write legacy record: %v", err)
+	}
+	legacy, err := clients.NewFileSessionRecordStore(legacyPath).Load()
+	if err != nil {
+		t.Fatalf("Load() legacy error = %v, want nil", err)
+	}
+	if got := legacy.URLFor(); got != "http://localhost:5150/" {
+		t.Fatalf("legacy URLFor() = %q, want localhost fallback", got)
+	}
+}
+
 // TestSignalProcessProbeDetectsLiveAndDeadProcesses proves the probe confirms
 // this very process and rejects an unusable PID.
 func TestSignalProcessProbeDetectsLiveAndDeadProcesses(t *testing.T) {

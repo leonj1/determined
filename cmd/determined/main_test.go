@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"determined/src/clients"
 	"determined/src/models"
 	"determined/src/services"
 )
@@ -188,6 +190,50 @@ func TestHeadlessExecutionReceivesLiveStatusAndCleansUpSession(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".determined", "session.json")); !os.IsNotExist(err) {
 		t.Fatalf("session record remains after execution: %v", err)
+	}
+}
+
+// TestSpecificHostSessionIsRecordedAndLocatable proves a session bound to a
+// non-default address advertises that address and leaves a record -link can
+// verify instead of probing and discarding it via localhost.
+func TestSpecificHostSessionIsRecordedAndLocatable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	status := newPlanStatusService(fixedClock{now: time.Now()}, models.GitContext{}, models.ToolIdentity{})
+	server, cleanup, ok := startStatusSession(status, fixedClock{now: time.Now()}, "127.0.0.2")
+	if !ok {
+		t.Fatal("status session failed to start on 127.0.0.2")
+	}
+	defer cleanup()
+
+	wantURL := fmt.Sprintf("http://127.0.0.2:%d/", server.Port())
+	if got := server.URL(); got != wantURL {
+		t.Fatalf("URL() = %q, want %q", got, wantURL)
+	}
+
+	recordPath := filepath.Join(home, ".determined", "session.json")
+	record, err := clients.NewFileSessionRecordStore(recordPath).Load()
+	if err != nil {
+		t.Fatalf("load session record: %v", err)
+	}
+	if record.Host != "127.0.0.2" || record.URLFor() != wantURL {
+		t.Fatalf("record = %+v (url %q), want host 127.0.0.2 at %q", record, record.URLFor(), wantURL)
+	}
+
+	locator := services.NewSessionLocator(
+		clients.NewFileSessionRecordStore(recordPath),
+		clients.NewSignalProcessProbe(),
+		clients.NewHttpStatusPageProbe(2*time.Second),
+	)
+	link, err := locator.Locate()
+	if err != nil {
+		t.Fatalf("Locate() error = %v, want live session", err)
+	}
+	if link.URL != wantURL {
+		t.Fatalf("link.URL = %q, want %q", link.URL, wantURL)
+	}
+	if _, err := os.Stat(recordPath); err != nil {
+		t.Fatalf("session record discarded during discovery: %v", err)
 	}
 }
 
