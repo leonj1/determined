@@ -1718,6 +1718,54 @@ func TestPlanAssumptionsCorrectionAnnotatesAndRepublishes(t *testing.T) {
 	}
 }
 
+// A correction the annotate invocation never applies must stop planning before
+// assessment: an assessor returning NONE must not turn the unchanged draft into
+// a successful plan.
+func TestFailedAssumptionsCorrectionStopsBeforeAssessment(t *testing.T) {
+	fs := newFakeFileStore()
+	prompter := &fakePrompter{answers: []string{"Must work offline"}}
+	var terminal strings.Builder
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		switch call {
+		case 1:
+			fs.Write("PLAN.md", "the plan\n\n## Assumptions\n\n- No offline use\n")
+			fs.Write("STEPS.md", "the steps")
+			fs.Write("TESTS.md", validTestsDoc)
+		case 2:
+			return errors.New("annotate tool failed")
+		case 3:
+			// If assessment were reached it would approve the stale draft.
+			fs.Write("REFINEMENTS.md", "NONE")
+		}
+		return nil
+	}}
+	cfg := planConfig(0)
+	cfg.MaxRefinePasses = 1
+	o := services.NewPlanOrchestrator(runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, cfg)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeDroidFailed || outcome.ExitCode() != 1 {
+		t.Fatalf("expected failed correction to abort (exit 1), got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if runner.calls != 2 {
+		t.Fatalf("expected plan + failed annotate and no assessment, got %d calls: %v", runner.calls, invocationPrompts(runner))
+	}
+	if got := runner.prompt(2); got != "annotate" {
+		t.Fatalf("second invocation = %q, want annotate", got)
+	}
+	if fs.Exists("REFINEMENTS.md") {
+		t.Fatal("assessment ran and approved the unchanged draft after a failed correction")
+	}
+	if !strings.Contains(fs.data["PLAN.md"], "No offline use") {
+		t.Fatalf("expected the draft to remain unchanged, got %q", fs.data["PLAN.md"])
+	}
+	if !strings.Contains(terminal.String(), "annotate tool failed") ||
+		!strings.Contains(terminal.String(), "not applied") {
+		t.Fatalf("expected an actionable correction failure on the terminal, got:\n%s", terminal.String())
+	}
+}
+
 // An assumptions correction must not regenerate the UI demo: refine is about
 // to rewrite the plan, so the demo is generated once, after planning succeeds.
 func TestAssumptionsCorrectionDefersDemoUntilAfterRefinement(t *testing.T) {
