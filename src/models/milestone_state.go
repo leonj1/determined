@@ -22,4 +22,8 @@ type MilestoneState struct {
 	PlanRevision     int                        `json:"planRevision"`
 	CurrentMilestone int                        `json:"currentMilestone"`
 	Milestones       map[string]MilestoneStatus `json:"milestones"`
+	// VerifiedCheckout fingerprints the implementation files of the checkout
+	// that passed the most recent milestone verification. An empty value means
+	// the checkout could not be confirmed.
+	VerifiedCheckout string `json:"verifiedCheckout,omitempty"`
 }
