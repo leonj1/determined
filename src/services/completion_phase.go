@@ -83,6 +83,7 @@ func (o *Orchestrator) runGoalAudit(ctx context.Context) (models.Outcome, bool) 
 }
 
 func (o *Orchestrator) applyAuditGap(output, rationale string) {
+	output = finalResponseText(output)
 	if n, err := strconv.Atoi(fieldValue(output, "STEP:")); err == nil && n > 0 {
 		o.uncheckStep(n - 1)
 	} else {
@@ -188,6 +189,7 @@ func (o *Orchestrator) invokeReadOnly(ctx context.Context, prompt string, progre
 }
 
 func ParseReviewFindings(output, specialist string) []ReviewFinding {
+	output = finalResponseText(output)
 	var result []ReviewFinding
 	var current *ReviewFinding
 	flush := func() {

@@ -7,6 +7,7 @@ type GateVerdict struct{ Token, Rationale, Guidance string }
 
 // ParseGateVerdict returns the first accepted verdict and its explanatory lines.
 func ParseGateVerdict(output string, accepted ...string) (GateVerdict, bool) {
+	output = finalResponseText(output)
 	allowed := map[string]bool{}
 	for _, v := range accepted {
 		allowed[strings.ToUpper(v)] = true
