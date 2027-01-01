@@ -674,12 +674,18 @@ func runInteractivePlan(ctx context.Context, orchestrator *services.PlanOrchestr
 }
 
 func startStatusSession(status *services.PlanStatusService, clock services.Clock, statusHost string) (*clients.PlanStatusServer, func(), bool) {
-	historyPath := statusLogHistoryPath()
-	history, err := clients.NewSQLiteLogStore(historyPath)
+	historyPath, err := statusLogHistoryPath()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "determined: %v\n", err)
 		return nil, func() {}, false
 	}
+	history, err := clients.NewSQLiteLogStore(historyPath)
+	if err != nil {
+		removeStatusLogHistory(historyPath)
+		fmt.Fprintf(os.Stderr, "determined: %v\n", err)
+		return nil, func() {}, false
+	}
+	secureStatusLogHistory(historyPath)
 	status.WithLogHistory(history)
 	chat := services.NewChatService(status, clock)
 	server := clients.NewPlanStatusServer(status, status, status, clock).
@@ -712,17 +718,54 @@ func startStatusSession(status *services.PlanStatusService, clock services.Clock
 	return server, cleanup, true
 }
 
-// statusLogHistoryPath names this run's log history database: per-process, in
-// the system temp directory, removed again at session cleanup.
-func statusLogHistoryPath() string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("determined-status-logs-%d.db", os.Getpid()))
+// statusLogHistoryPath creates a private, unpredictably named directory for
+// this run's log history database and returns the database path inside it. The
+// directory is owner-only (0700) so no other local user can enumerate or open
+// the database, and the database itself is pre-created owner-only (0600) so
+// SQLite never creates it with looser permissions. The caller removes the
+// directory with removeStatusLogHistory.
+func statusLogHistoryPath() (string, error) {
+	dir, err := os.MkdirTemp(os.TempDir(), "determined-status-logs-")
+	if err != nil {
+		return "", fmt.Errorf("could not create private log history directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		os.RemoveAll(dir) //nolint:errcheck // best-effort cleanup on error
+		return "", fmt.Errorf("could not secure log history directory: %w", err)
+	}
+	path := filepath.Join(dir, "status-logs.db")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		os.RemoveAll(dir) //nolint:errcheck // best-effort cleanup on error
+		return "", fmt.Errorf("could not create log history database: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		os.RemoveAll(dir) //nolint:errcheck // best-effort cleanup on error
+		return "", fmt.Errorf("could not create log history database: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		os.RemoveAll(dir) //nolint:errcheck // best-effort cleanup on error
+		return "", fmt.Errorf("could not secure log history database: %w", err)
+	}
+	return path, nil
 }
 
-// removeStatusLogHistory deletes the history database and its WAL sidecars.
+// secureStatusLogHistory tightens the database and any SQLite WAL sidecars to
+// owner-only. The private parent directory already blocks other users; this is
+// defense in depth for the individual files.
+func secureStatusLogHistory(path string) {
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		os.Chmod(name, 0o600) //nolint:errcheck // sidecars may not exist yet; best-effort
+	}
+}
+
+// removeStatusLogHistory deletes the history database, its WAL sidecars, and
+// the private directory created to hold them.
 func removeStatusLogHistory(path string) {
 	for _, name := range []string{path, path + "-wal", path + "-shm"} {
 		os.Remove(name) //nolint:errcheck // best-effort cleanup on exit
 	}
+	os.Remove(filepath.Dir(path)) //nolint:errcheck // best-effort cleanup on exit
 }
 
 // runHeadlessExec makes an unattended execution observable while preserving

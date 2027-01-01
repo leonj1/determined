@@ -191,6 +191,106 @@ func TestHeadlessExecutionReceivesLiveStatusAndCleansUpSession(t *testing.T) {
 	}
 }
 
+func assertOwnerOnly(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("%s permissions = %04o, want %04o", path, got, want)
+	}
+}
+
+func TestStatusLogHistoryUsesPrivateUnpredictableDirectory(t *testing.T) {
+	path, err := statusLogHistoryPath()
+	if err != nil {
+		t.Fatalf("create status log history path: %v", err)
+	}
+	defer removeStatusLogHistory(path)
+	dir := filepath.Dir(path)
+
+	if filepath.Dir(dir) != os.TempDir() {
+		t.Fatalf("history directory %q is not rooted in %q", dir, os.TempDir())
+	}
+	predictable := filepath.Join(os.TempDir(), fmt.Sprintf("determined-status-logs-%d.db", os.Getpid()))
+	if path == predictable {
+		t.Fatalf("history path %q is the old predictable world-readable path", path)
+	}
+	assertOwnerOnly(t, dir, 0o700)
+	assertOwnerOnly(t, path, 0o600)
+
+	second, err := statusLogHistoryPath()
+	if err != nil {
+		t.Fatalf("create second status log history path: %v", err)
+	}
+	defer removeStatusLogHistory(second)
+	if filepath.Dir(second) == dir {
+		t.Fatalf("both history paths share directory %q, want unpredictable distinct directories", dir)
+	}
+}
+
+func TestStatusLogHistoryDatabaseAndWALSidecarsAreOwnerOnly(t *testing.T) {
+	path, err := statusLogHistoryPath()
+	if err != nil {
+		t.Fatalf("create status log history path: %v", err)
+	}
+	defer removeStatusLogHistory(path)
+
+	store, err := clients.NewSQLiteLogStore(path)
+	if err != nil {
+		t.Fatalf("open log history store: %v", err)
+	}
+	shouldClose := true
+	defer func() {
+		if shouldClose {
+			store.Close() //nolint:errcheck
+		}
+	}()
+	if err := store.Record([]models.LogLine{{
+		Sequence: 1, Stream: models.LogStreamExec, Entry: 0, Text: "secret output\n",
+	}}); err != nil {
+		t.Fatalf("record log line: %v", err)
+	}
+	secureStatusLogHistory(path)
+
+	assertOwnerOnly(t, path, 0o600)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		sidecar := path + suffix
+		if _, err := os.Stat(sidecar); err == nil {
+			assertOwnerOnly(t, sidecar, 0o600)
+		} else if !os.IsNotExist(err) {
+			t.Fatalf("stat %s: %v", sidecar, err)
+		}
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("close log history store: %v", err)
+	}
+	shouldClose = false
+}
+
+func TestRemoveStatusLogHistoryRemovesDatabaseSidecarsAndDirectory(t *testing.T) {
+	path, err := statusLogHistoryPath()
+	if err != nil {
+		t.Fatalf("create status log history path: %v", err)
+	}
+	dir := filepath.Dir(path)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.WriteFile(path+suffix, []byte("sidecar"), 0o600); err != nil {
+			t.Fatalf("seed %s sidecar: %v", suffix, err)
+		}
+	}
+
+	removeStatusLogHistory(path)
+
+	for _, target := range []string{path, path + "-wal", path + "-shm", dir} {
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatalf("%s still exists after cleanup: %v", target, err)
+		}
+	}
+}
+
 func TestHeadlessExecutionContinuesWhenStatusServerCouldNotStart(t *testing.T) {
 	executor := &fakePlanExecutor{outcome: models.OutcomeStopped}
 	cleaned := false
