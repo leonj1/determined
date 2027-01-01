@@ -63,7 +63,8 @@ func (p *PlanDocumentPublisher) Assumptions() string {
 }
 
 // assumptionsSection extracts the body between the `## Assumptions` heading
-// and the next level-one or level-two heading (or end of document).
+// and the next level-one or level-two heading outside fenced code (or end of
+// document).
 func assumptionsSection(plan string) string {
 	lines := strings.Split(plan, "\n")
 	start := assumptionsStart(lines)
@@ -71,26 +72,77 @@ func assumptionsSection(plan string) string {
 		return ""
 	}
 	end := len(lines)
+	var fence markdownFence
 	for i := start; i < len(lines); i++ {
-		if sectionHeading(lines[i]) {
+		if !fence.active() && sectionHeading(lines[i]) {
 			end = i
 			break
 		}
+		fence.update(lines[i])
 	}
 	return strings.TrimSpace(strings.Join(lines[start:end], "\n"))
 }
 
 func assumptionsStart(lines []string) int {
+	var fence markdownFence
 	for i, line := range lines {
-		if strings.TrimSpace(line) == "## Assumptions" {
+		if !fence.active() && strings.TrimSpace(line) == "## Assumptions" {
 			return i + 1
 		}
+		fence.update(line)
 	}
 	return -1
 }
 
 func sectionHeading(line string) bool {
 	return strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")
+}
+
+// markdownFence tracks whether lines are inside a backtick or tilde fenced
+// code block, so heading-like example content is not mistaken for a section
+// boundary.
+type markdownFence struct {
+	marker byte
+	length int
+}
+
+func (f *markdownFence) active() bool { return f.marker != 0 }
+
+func (f *markdownFence) update(line string) {
+	marker, length, rest, ok := fenceRun(line)
+	if !ok {
+		return
+	}
+	if f.marker == 0 {
+		f.marker = marker
+		f.length = length
+		return
+	}
+	if marker == f.marker && length >= f.length && strings.TrimSpace(rest) == "" {
+		f.marker = 0
+		f.length = 0
+	}
+}
+
+// fenceRun recognizes a run of at least three backticks or tildes at the start
+// of a (possibly indented) line and returns what follows the run.
+func fenceRun(line string) (byte, int, string, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 {
+		return 0, 0, "", false
+	}
+	marker := trimmed[0]
+	if marker != '`' && marker != '~' {
+		return 0, 0, "", false
+	}
+	end := 0
+	for end < len(trimmed) && trimmed[end] == marker {
+		end++
+	}
+	if end < 3 {
+		return 0, 0, "", false
+	}
+	return marker, end, trimmed[end:], true
 }
 
 func (p *PlanDocumentPublisher) publishDemo(sink PlanDocumentSink) {
