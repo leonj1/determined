@@ -445,14 +445,21 @@ func (o *PlanOrchestrator) refine(ctx context.Context, deadline time.Time) model
 			return models.OutcomeDroidFailed
 		}
 		issues := RefinementIssues(content)
-		if len(issues) == 0 {
-			o.files.Remove(o.cfg.AssessmentFile)
-			return models.OutcomePlanReady
-		}
 		if o.files.Exists(o.cfg.QuestionsFile) {
 			if outcome, stop := o.relayQuestions(ctx); stop {
 				return outcome
 			}
+			if len(issues) == 0 {
+				// The assessor asked a question without recording findings.
+				// Re-assess with the answers instead of declaring the plan
+				// ready while the question went unanswered.
+				o.files.Remove(o.cfg.AssessmentFile)
+				continue
+			}
+		}
+		if len(issues) == 0 {
+			o.files.Remove(o.cfg.AssessmentFile)
+			return models.OutcomePlanReady
 		}
 		if pass >= maxPasses {
 			outcome, action := o.gateExhaustedCap(ctx, issues, pass)
