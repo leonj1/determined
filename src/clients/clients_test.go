@@ -1,6 +1,7 @@
 package clients_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
@@ -189,6 +190,36 @@ func TestPrompterReportsInputReadError(t *testing.T) {
 
 	if err == nil {
 		t.Fatal("expected the prompter to report input read errors")
+	}
+}
+
+func TestPrompterStopsWaitingWhenContextIsCancelled(t *testing.T) {
+	input, inputWriter := io.Pipe()
+	defer input.Close()
+	defer inputWriter.Close()
+	output, outputWriter := io.Pipe()
+	defer output.Close()
+	defer outputWriter.Close()
+	prompter := clients.NewStdinPrompter(outputWriter, input)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := prompter.Ask(ctx, models.TextPrompt("Journey", "Describe a user journey", true))
+		done <- err
+	}()
+
+	if _, err := bufio.NewReader(output).ReadString('>'); err != nil {
+		t.Fatalf("prompt was not displayed: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("Ask error = %v, want context canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Ask did not return after context cancellation while stdin stayed open")
 	}
 }
 
