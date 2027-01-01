@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,34 @@ func TestRunnerReportsFailureWhenToolIsMissing(t *testing.T) {
 
 	if err == nil {
 		t.Fatal("expected an error when the AI tool binary cannot be found")
+	}
+}
+
+func TestCanceledInvocationStopsDescendantsAndReturnsPromptly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	marker := filepath.Join(t.TempDir(), "survived")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	inv := models.Invocation{
+		Binary: "sh",
+		Args:   []string{"-c", `(sleep 0.7; echo survived > "$1") & wait`, "sh", marker},
+	}
+
+	start := time.Now()
+	err := clients.NewExecCommandRunner().Run(ctx, inv, io.Discard)
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Error("canceling an invocation must return an error")
+	}
+	if elapsed > 400*time.Millisecond {
+		t.Errorf("canceled invocation returned after %v, want prompt cancellation", elapsed)
+	}
+	time.Sleep(800 * time.Millisecond)
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Errorf("a descendant wrote %s after cancellation (stat error: %v)", marker, statErr)
 	}
 }
 
