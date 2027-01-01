@@ -196,6 +196,9 @@ func (o *MilestoneOrchestrator) ignoreStateDirectory() error {
 // prepare elaborates and intent-checks a milestone until approved or capped.
 func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *models.MilestoneState) models.Outcome {
 	for {
+		if ctx.Err() != nil {
+			return models.OutcomeInterrupted
+		}
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "elaborate")
 		if old, e := o.files.Read(o.cfg.StepsFile); e == nil {
 			if err := o.files.Write(fmt.Sprintf(".determined/steps/milestone-%d.md", m.Number), old); err != nil {
@@ -209,8 +212,14 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 			return models.OutcomeDroidFailed
 		}
 		o.invoke(ctx, elaboratePrompt(m, s.PlanRevision))
+		if ctx.Err() != nil {
+			return models.OutcomeInterrupted
+		}
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "intent-check")
 		g := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
+		if ctx.Err() != nil {
+			return models.OutcomeInterrupted
+		}
 		if g.Token == "PASS" {
 			*s = ApproveIntent(*s, m.Number)
 			if !o.saveState(*s) {
