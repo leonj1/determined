@@ -31,6 +31,9 @@ func (o *Orchestrator) initializeReviewPolicy() {
 }
 
 func (o *Orchestrator) runCompletionPhase(ctx context.Context) (models.Outcome, bool) {
+	if o.cfg.Milestones {
+		return o.finishMilestoneSteps()
+	}
 	if !o.auditPassed {
 		return o.runGoalAudit(ctx)
 	}
@@ -50,6 +53,19 @@ func (o *Orchestrator) runCompletionPhase(ctx context.Context) (models.Outcome, 
 		return models.OutcomeStopped, false
 	}
 	if err := o.files.Write(o.cfg.StopFile, "determined: goal, audit, and required reviews satisfied\n"); err != nil {
+		fmt.Fprintf(o.terminal, "determined: could not create %s: %v\n", o.cfg.StopFile, err)
+		return models.OutcomeDroidFailed, true
+	}
+	return models.OutcomeStopped, true
+}
+
+// finishMilestoneSteps ends the inner step loop once a milestone's steps are
+// checked. Milestone verification checks the milestone against its own
+// working state, and the whole-plan completion phase runs only after the full
+// milestone sequence so later-milestone work cannot be counted as a gap
+// against an earlier milestone.
+func (o *Orchestrator) finishMilestoneSteps() (models.Outcome, bool) {
+	if err := o.files.Write(o.cfg.StopFile, "determined: milestone steps complete\n"); err != nil {
 		fmt.Fprintf(o.terminal, "determined: could not create %s: %v\n", o.cfg.StopFile, err)
 		return models.OutcomeDroidFailed, true
 	}

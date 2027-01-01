@@ -56,6 +56,9 @@ func (o *MilestoneOrchestrator) Run(ctx context.Context) models.Outcome {
 			return outcome
 		}
 	}
+	if outcome := o.runWholePlanCompletion(ctx); outcome != models.OutcomeStopped {
+		return outcome
+	}
 	o.phase(state.CurrentMilestone, len(doc.Milestones), state.PlanRevision, "complete")
 	if err := o.files.Write(o.cfg.StopFile, "All milestones verified.\n"); err != nil {
 		return models.OutcomeDroidFailed
@@ -96,7 +99,17 @@ func (o *MilestoneOrchestrator) execute(ctx context.Context, state models.Milest
 		return models.OutcomeIntentLimit
 	}
 	o.phase(n, total, state.PlanRevision, "execute")
-	return o.newInner(innerConfig(o.cfg)).Run(ctx)
+	cfg := innerConfig(o.cfg)
+	cfg.Milestones = true
+	return o.newInner(cfg).Run(ctx)
+}
+
+// runWholePlanCompletion runs the whole-plan audit and completion gates once
+// after every milestone has passed its own working-state verification.
+func (o *MilestoneOrchestrator) runWholePlanCompletion(ctx context.Context) models.Outcome {
+	cfg := innerConfig(o.cfg)
+	cfg.Milestones = false
+	return o.newInner(cfg).Run(ctx)
 }
 
 // replanDivergence consumes the signal and starts a bounded forward replan.
