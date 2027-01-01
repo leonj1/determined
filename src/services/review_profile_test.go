@@ -18,6 +18,45 @@ func TestReviewProfileSelectsSecurityForSmallSecretsPlan(t *testing.T) {
 	}
 }
 
+func TestReviewProfileIgnoresFencedExamples(t *testing.T) {
+	plan := "## Size\n\n**Size:** small\n\n## Review profile\n\n" +
+		"**Task type:** feature\n" +
+		"**Risk tags:** lifecycle\n" +
+		"**Reviews required:** reliability\n\n" +
+		"## Examples\n\n" +
+		"```markdown\n" +
+		"## Review profile\n\n" +
+		"**Task type:** docs\n" +
+		"**Risk tags:** none\n" +
+		"**Reviews required:** none\n" +
+		"```\n"
+	got := ReviewProfileOf(plan)
+	if !reflect.DeepEqual(got.RequiredSpecialists, []string{"reliability"}) {
+		t.Fatalf("specialists = %#v, want reliability preserved from the real profile", got.RequiredSpecialists)
+	}
+	if got.Size != models.PlanSizeSmall {
+		t.Fatalf("size = %q, want small", got.Size)
+	}
+}
+
+func TestReviewProfileIgnoresFieldsInsideSectionFence(t *testing.T) {
+	plan := "## Size\n\n**Size:** small\n\n## Review profile\n\n" +
+		"**Task type:** feature\n" +
+		"**Risk tags:** lifecycle\n" +
+		"**Reviews required:** reliability\n\n" +
+		"```markdown\n" +
+		"**Risk tags:** none\n" +
+		"**Reviews required:** none\n" +
+		"```\n"
+	got := ReviewProfileOf(plan)
+	if !reflect.DeepEqual(got.RequiredSpecialists, []string{"reliability"}) {
+		t.Fatalf("specialists = %#v, want reliability preserved", got.RequiredSpecialists)
+	}
+	if !reflect.DeepEqual(got.RiskTags, []string{"lifecycle"}) {
+		t.Fatalf("risk tags = %#v, want lifecycle preserved", got.RiskTags)
+	}
+}
+
 func TestReviewProfileFallsBackConservatively(t *testing.T) {
 	got := ReviewProfileOf("legacy plan")
 	want := []string{"security", "performance", "reliability"}
