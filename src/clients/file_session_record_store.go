@@ -46,14 +46,19 @@ func (s FileSessionRecordStore) Load() (models.SessionRecord, error) {
 
 // Save writes the record, creating the containing directory if needed.
 func (s FileSessionRecordStore) Save(record models.SessionRecord) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, raw, 0o644)
+	if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+		return err
+	}
+	// WriteFile only applies the mode when creating the file; tighten an
+	// existing record that may have been created world-readable.
+	return os.Chmod(s.path, 0o600)
 }
 
 // Clear removes the record. A missing file is not an error.
