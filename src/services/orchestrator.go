@@ -1093,21 +1093,38 @@ func verifyPrompt(n int, step Step) string {
 // iteration newly checked and that survived verification (a step the verifier
 // rejected is unchecked again by now, so it is never committed). Runs after
 // the verify pass so each commit captures a reviewed state, giving a rewind
-// point per step. Skipped outside a git repository with a terminal note; a
-// failed git command is noted and ignored, since checkpoints are a convenience
-// and must not end the run.
+// point per step. Git's own work-tree detection recognizes subdirectories of a
+// repository. Skipped outside a git work tree with a terminal note; a failed
+// git command is noted and ignored, since checkpoints are a convenience and
+// must not end the run.
 func (o *Orchestrator) checkpointNewSteps(ctx context.Context, before []Step) {
 	if !o.cfg.GitCheckpoint {
 		return
 	}
-	for _, is := range newlyCompletedSteps(o.parsedSteps(), before) {
-		if !o.files.Exists(".git") {
-			fmt.Fprintln(o.terminal,
-				"determined: not a git repository; skipping git checkpoint")
-			return
-		}
+	steps := newlyCompletedSteps(o.parsedSteps(), before)
+	if len(steps) == 0 {
+		return
+	}
+	if !insideWorkTree(ctx, o.runner) {
+		fmt.Fprintln(o.terminal,
+			"determined: not a git repository; skipping git checkpoint")
+		return
+	}
+	for _, is := range steps {
 		o.gitCommit(ctx, is.index+1, is.step)
 	}
+}
+
+// insideWorkTree asks git itself whether the working directory is inside a
+// work tree. Asking git rather than looking for a .git entry in the current
+// directory recognizes runs launched from a repository subdirectory.
+func insideWorkTree(ctx context.Context, runner CommandRunner) bool {
+	var out strings.Builder
+	probe := models.Invocation{Binary: "git", Args: []string{"rev-parse", "--is-inside-work-tree"}}
+	if err := runner.Run(ctx, probe, &out); err != nil {
+		return false
+	}
+	return strings.TrimSpace(out.String()) == "true"
 }
 
 // gitCheckpointTimeout bounds each git checkpoint command so a hung git

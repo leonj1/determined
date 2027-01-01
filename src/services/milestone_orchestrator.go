@@ -358,7 +358,7 @@ func (o *MilestoneOrchestrator) checkpoint(ctx context.Context, n, revision int)
 	if !o.cfg.GitCheckpoint {
 		return
 	}
-	if err := o.runner.Run(ctx, models.Invocation{Binary: "git", Args: []string{"rev-parse", "--is-inside-work-tree"}}, io.Discard); err != nil {
+	if !insideWorkTree(ctx, o.runner) {
 		return
 	}
 	if err := o.runner.Run(ctx, models.Invocation{Binary: "git", Args: []string{"add", "-A"}}, io.Discard); err != nil {

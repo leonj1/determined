@@ -95,6 +95,45 @@ func TestMilestoneDefinitionChangeInvalidatesVerifiedState(t *testing.T) {
 	}
 }
 
+type checkpointRunner struct {
+	invocations []models.Invocation
+	inside      bool
+}
+
+func (r *checkpointRunner) Run(_ context.Context, inv models.Invocation, out io.Writer) error {
+	r.invocations = append(r.invocations, inv)
+	if inv.Binary == "git" && len(inv.Args) == 2 && inv.Args[0] == "rev-parse" && inv.Args[1] == "--is-inside-work-tree" {
+		if !r.inside {
+			return errors.New("not a git repository")
+		}
+		io.WriteString(out, "true\n")
+	}
+	return nil
+}
+
+func TestMilestoneCheckpointCommitsInsideWorkTree(t *testing.T) {
+	files := &reviewFileStore{data: map[string]string{}, readError: map[string]error{}}
+	runner := &checkpointRunner{inside: true}
+	cfg := models.Config{GitCheckpoint: true}
+	o := NewMilestoneOrchestrator(runner, files, reviewClock{}, reviewLogs{}, io.Discard, cfg, nil, nil)
+
+	o.checkpoint(context.Background(), 1, 2)
+
+	if len(runner.invocations) != 3 {
+		t.Fatalf("expected probe+add+commit (3 git runs), got %d: %+v", len(runner.invocations), runner.invocations)
+	}
+	want := [][]string{
+		{"rev-parse", "--is-inside-work-tree"},
+		{"add", "-A"},
+		{"commit", "--allow-empty", "-m", "determined: milestone 1 verified (revision 2)"},
+	}
+	for i, args := range want {
+		if got := strings.Join(runner.invocations[i].Args, " "); got != strings.Join(args, " ") {
+			t.Fatalf("git invocation %d = %q, want %q", i+1, got, strings.Join(args, " "))
+		}
+	}
+}
+
 func TestMilestoneRunStopsWhenInitialStateCannotPersist(t *testing.T) {
 	files := &reviewFileStore{data: map[string]string{"MILESTONES.md": "## Milestone 1: first\nGoal: ship\nWorking state: works\nRisks retired: none\nDepends on: none\n"}, readError: map[string]error{}, writeErr: errors.New("disk full")}
 	cfg := models.Config{MilestonesFile: "MILESTONES.md", MilestoneStateFile: ".determined/milestones.json"}
