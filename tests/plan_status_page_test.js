@@ -663,6 +663,78 @@ test("a Stop confirmation posts to the stop endpoint", () => {
   assert.equal(browser.run("JSON.stringify(fetchCalls)"), '["/task/stop"]');
 });
 
+test("a rejected task control request restores the same task controls and shows the error", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.fetchCalls = [];
+    fetch = (path) => { fetchCalls.push(path); return Promise.resolve({ ok: false, status: 409 }); };
+    globalThis.activitySteps = [{ at: "2026-07-22T10:00:00Z", message: "executing step 1: build" }];
+    renderActivity(activitySteps, activitySteps[0], true);
+  `);
+  const list = browser.registry.get("activity-log");
+  const buttons = collectDescendants(list).filter((node) => node.tagName === "BUTTON");
+  buttons[0].listeners.click();
+  assert.ok(buttons.every((button) => button.disabled), "controls lock while the request is pending");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(buttons.every((button) => !button.disabled),
+    "both controls must be usable again after an HTTP rejection");
+  const status = collectDescendants(list)
+    .find((node) => (node.className || "").includes("task-status"));
+  assert.ok(status, "the HTTP failure must be shown beside the controls");
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /409/);
+
+  buttons[1].listeners.click();
+  assert.equal(browser.run("fetchCalls.length"), 2, "restored controls must allow a retry");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(buttons.every((button) => !button.disabled),
+    "a second failure must restore the controls as well");
+});
+
+test("a dropped connection restores task controls and reports the network error", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.fetchCalls = [];
+    fetch = (path) => { fetchCalls.push(path); return Promise.reject(new Error("connection dropped")); };
+    globalThis.activitySteps = [{ at: "2026-07-22T10:00:00Z", message: "verifying step 2" }];
+    renderActivity(activitySteps, activitySteps[0], true);
+  `);
+  const list = browser.registry.get("activity-log");
+  const buttons = collectDescendants(list).filter((node) => node.tagName === "BUTTON");
+  buttons[1].listeners.click();
+  assert.ok(buttons.every((button) => button.disabled), "controls lock while the request is pending");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(buttons.every((button) => !button.disabled),
+    "both controls must be usable again after a dropped connection");
+  const status = collectDescendants(list)
+    .find((node) => (node.className || "").includes("task-status"));
+  assert.ok(status, "the network failure must be shown beside the controls");
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /server/i);
+});
+
+test("a successful task control request stays locked against duplicate clicks", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.fetchCalls = [];
+    fetch = (path) => { fetchCalls.push(path); return Promise.resolve({ ok: true, status: 202 }); };
+    globalThis.activitySteps = [{ at: "2026-07-22T10:00:00Z", message: "executing step 1: build" }];
+    renderActivity(activitySteps, activitySteps[0], true);
+  `);
+  const list = browser.registry.get("activity-log");
+  const buttons = collectDescendants(list).filter((node) => node.tagName === "BUTTON");
+  buttons[0].listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(buttons.every((button) => button.disabled),
+    "successful requests stay locked until the active task changes");
+  buttons[1].listeners.click();
+  assert.equal(browser.run("fetchCalls.length"), 1,
+    "locked controls must not duplicate a successful request");
+});
+
 test("sticky offsets follow the rendered header and progress heights", () => {
   const browser = createPageEnvironment();
   browser.registry.get("page-header").offsetHeight = 72;

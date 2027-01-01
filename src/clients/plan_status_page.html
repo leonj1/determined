@@ -451,7 +451,8 @@
     color: var(--accent); font-size: 0.85rem; font-weight: 600; line-height: 1.4;
     font-variant-numeric: tabular-nums;
   }
-  aside#activity .task-controls { display: inline-flex; gap: 0.35rem; margin-left: 0.35rem; }
+  aside#activity .task-controls { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.35rem; margin-left: 0.35rem; }
+  aside#activity .task-status { flex-basis: 100%; color: #e5484d; font-size: 0.72rem; line-height: 1.4; }
   .task-btn {
     appearance: none; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
     padding: 0.1rem 0.5rem; font-size: 0.72rem; font-weight: 600; line-height: 1.4;
@@ -2255,37 +2256,77 @@
 
   // taskActionPending locks the active entry's Skip and Stop buttons from the
   // confirmed click until the run reacts, so a slow server never invites a
-  // double submit. A new active task (or a rejected request) unlocks them.
+  // double submit. A new active task clears the lock; a failed request unlocks
+  // the same active task's controls and reports why it failed.
   let taskActionPending = false;
+  let taskActionErrorKey = null;
+  let taskActionErrorText = "";
   let lastActiveTaskKey = null;
+  let currentTaskKey = null;
+  let currentTaskControls = null;
+
+  function taskKey(activity) {
+    return activity ? activity.at + "|" + activity.message : null;
+  }
 
   function resetTaskActionOnNewTask(active) {
-    const key = active ? active.at + "|" + active.message : null;
+    const key = taskKey(active);
     if (key === lastActiveTaskKey) return;
     lastActiveTaskKey = key;
     taskActionPending = false;
+    taskActionErrorKey = null;
+    taskActionErrorText = "";
+  }
+
+  function syncTaskControls(controls, key) {
+    if (!controls) return;
+    for (const button of controls.taskButtons || []) button.disabled = taskActionPending;
+    const status = controls.taskStatus;
+    if (!status) return;
+    const error = key !== null && key === taskActionErrorKey ? taskActionErrorText : "";
+    status.textContent = error;
+    status.hidden = !error;
+    status.className = "task-status" + (error ? " failed" : "");
+  }
+
+  function taskActionFailed(key, message) {
+    taskActionPending = false;
+    taskActionErrorKey = key;
+    taskActionErrorText = message;
+    if (currentTaskControls && currentTaskKey === key) {
+      syncTaskControls(currentTaskControls, key);
+    }
   }
 
   // taskControlButtons builds the active entry's Skip and Stop pair. Both ask
   // for confirmation first: Skip aborts just the active task and the run moves
   // on; Stop aborts the task and ends the whole run.
-  function taskControlButtons(message) {
+  function taskControlButtons(message, key) {
     const controls = document.createElement("span");
     controls.className = "task-controls";
-    controls.append(
+    controls.taskButtons = [
       taskButton("Skip", "", "/task/skip",
         'Skip the active task "' + message + '"?\n\n' +
         "Its running invocation will be stopped and the run will move on. " +
-        "A skipped work step is marked complete without being done or verified."),
+        "A skipped work step is marked complete without being done or verified.", key),
       taskButton("Stop", "stop", "/task/stop",
         'Stop the whole run?\n\n' +
         'The active task "' + message + '" will be aborted and the session will end. ' +
-        "Completed steps stay checked, so a later run can resume.")
-    );
+        "Completed steps stay checked, so a later run can resume.", key),
+    ];
+    const status = document.createElement("span");
+    status.className = "task-status";
+    status.setAttribute("role", "alert");
+    status.hidden = true;
+    controls.taskStatus = status;
+    controls.append(...controls.taskButtons, status);
+    currentTaskControls = controls;
+    currentTaskKey = key;
+    syncTaskControls(controls, key);
     return controls;
   }
 
-  function taskButton(label, extraClass, path, confirmText) {
+  function taskButton(label, extraClass, path, confirmText, key) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "task-btn" + (extraClass ? " " + extraClass : "");
@@ -2295,10 +2336,15 @@
       if (taskActionPending) return;
       if (!window.confirm(confirmText)) return;
       taskActionPending = true;
-      for (const sibling of button.parentElement.children) sibling.disabled = true;
+      taskActionErrorKey = null;
+      taskActionErrorText = "";
+      syncTaskControls(button.parentElement, key);
       fetch(path, { method: "POST", headers: sessionHeaders }).then((response) => {
-        if (!response.ok) taskActionPending = false;
-      }, () => { taskActionPending = false; });
+        if (response.ok) return;
+        taskActionFailed(key, "Could not " + label.toLowerCase() + " task (" + response.status + "). Try again.");
+      }, () => {
+        taskActionFailed(key, "Could not reach the server. Try again.");
+      });
     });
     return button;
   }
@@ -2337,6 +2383,9 @@
   function renderActivity(steps, active, controllable) {
     const list = el("activity-log");
     list.replaceChildren();
+    currentTaskControls = null;
+    currentTaskKey = taskKey(active);
+    resetTaskActionOnNewTask(active);
     const lastIndex = steps.length - 1;
     let previousStepNumber = null;
     steps.forEach((step, index) => {
@@ -2375,7 +2424,7 @@
         const spinner = document.createElement("span");
         spinner.className = "spinner";
         li.append(spinner, body, elapsed);
-        if (controllable) li.append(taskControlButtons(step.message));
+        if (controllable) li.append(taskControlButtons(step.message, taskKey(step)));
       } else {
         const next = steps[index + 1];
         elapsed.textContent = next ? fmtDuration(step.at, next.at) : "";
