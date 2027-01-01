@@ -3,10 +3,12 @@ package services
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"determined/src/models"
 )
@@ -21,6 +23,12 @@ type MilestoneOrchestrator struct {
 	cfg      models.Config
 	newInner func(models.Config) *Orchestrator
 	status   ExecStatusReporter
+	// deadline is the single run-wide budget instant computed when Run starts;
+	// zero means unlimited. Every inner milestone execution inherits it.
+	deadline time.Time
+	// failures counts consecutive failed outer invocations, bounded by
+	// cfg.MaxConsecutiveFailures just like the inner execution loop.
+	failures int
 }
 
 // NewMilestoneOrchestrator injects every outer-loop dependency before execution.
@@ -46,11 +54,16 @@ func InnerConfig(cfg models.Config) models.Config { return innerConfig(cfg) }
 
 // Run processes milestones in order until all verify or a bounded guard stops.
 func (o *MilestoneOrchestrator) Run(ctx context.Context) models.Outcome {
+	o.deadline = o.runDeadline()
+	o.failures = 0
 	doc, state, outcome, ok := o.load()
 	if !ok {
 		return outcome
 	}
 	for !AllVerified(state) {
+		if outcome, stop := o.budgetStop(); stop {
+			return outcome
+		}
 		outcome = o.runCurrent(ctx, &doc, &state)
 		if outcome != models.OutcomeStopped {
 			return outcome
@@ -95,8 +108,18 @@ func (o *MilestoneOrchestrator) execute(ctx context.Context, state models.Milest
 		fmt.Fprintf(o.terminal, "determined: milestone %d gate rejected approvedRevision\n", n)
 		return models.OutcomeIntentLimit
 	}
+	if outcome, stop := o.budgetStop(); stop {
+		return outcome
+	}
 	o.phase(n, total, state.PlanRevision, "execute")
-	return o.newInner(innerConfig(o.cfg)).Run(ctx)
+	inner := o.newInner(innerConfig(o.cfg))
+	if inner == nil {
+		return models.OutcomeDroidFailed
+	}
+	if !o.deadline.IsZero() {
+		inner.WithBudgetDeadline(o.deadline)
+	}
+	return inner.Run(ctx)
 }
 
 // replanDivergence consumes the signal and starts a bounded forward replan.
@@ -105,10 +128,7 @@ func (o *MilestoneOrchestrator) replanDivergence(ctx context.Context, doc *Miles
 	if err != nil {
 		return models.OutcomeDroidFailed
 	}
-	if !o.replan(ctx, doc, state, n, reason) {
-		return models.OutcomeReplanLimit
-	}
-	return models.OutcomeStopped
+	return o.replan(ctx, doc, state, n, reason)
 }
 
 // verify removes the inner sentinel and records only independently verified work.
@@ -116,10 +136,28 @@ func (o *MilestoneOrchestrator) verify(ctx context.Context, doc *MilestoneDocume
 	if err := o.files.Remove(o.cfg.StopFile); err != nil {
 		return models.OutcomeDroidFailed
 	}
+	if outcome, stop := o.budgetStop(); stop {
+		return outcome
+	}
 	o.phase(m.Number, len(doc.Milestones), state.PlanRevision, "verify")
-	verdict := o.invoke(ctx, verifyMilestonePrompt(m, o.build(ctx)), "PASS", "REPLAN")
-	if verdict.Token != "PASS" {
-		return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
+	buildOutput, err := o.build(ctx)
+	if err != nil {
+		if errors.Is(err, errMilestoneBudgetExceeded) {
+			return models.OutcomeBudgetExceeded
+		}
+		return models.OutcomeDroidFailed
+	}
+	for {
+		verdict, err := o.invoke(ctx, verifyMilestonePrompt(m, buildOutput), "PASS", "REPLAN")
+		if err == nil {
+			if verdict.Token != "PASS" {
+				return o.replanVerification(ctx, doc, state, m.Number, verdict.Rationale)
+			}
+			break
+		}
+		if outcome, stop := o.handleOuterError(ctx, err); stop {
+			return outcome
+		}
 	}
 	*state = MarkVerified(*state, m.Number)
 	if !o.saveState(*state) {
@@ -134,10 +172,7 @@ func (o *MilestoneOrchestrator) replanVerification(ctx context.Context, doc *Mil
 	if reason == "" {
 		reason = "verification returned no valid verdict"
 	}
-	if !o.replan(ctx, doc, state, n, reason) {
-		return models.OutcomeReplanLimit
-	}
-	return models.OutcomeStopped
+	return o.replan(ctx, doc, state, n, reason)
 }
 
 // load validates the document and reconciles it with any persisted checkpoint.
@@ -196,6 +231,9 @@ func (o *MilestoneOrchestrator) ignoreStateDirectory() error {
 // prepare elaborates and intent-checks a milestone until approved or capped.
 func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *models.MilestoneState) models.Outcome {
 	for {
+		if outcome, stop := o.budgetStop(); stop {
+			return outcome
+		}
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "elaborate")
 		if old, e := o.files.Read(o.cfg.StepsFile); e == nil {
 			if err := o.files.Write(fmt.Sprintf(".determined/steps/milestone-%d.md", m.Number), old); err != nil {
@@ -208,9 +246,23 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 		if err := o.files.Remove(o.cfg.StepsFile); err != nil {
 			return models.OutcomeDroidFailed
 		}
-		o.invoke(ctx, elaboratePrompt(m, s.PlanRevision))
+		if _, err := o.invoke(ctx, elaboratePrompt(m, s.PlanRevision)); err != nil {
+			if outcome, stop := o.handleOuterError(ctx, err); stop {
+				return outcome
+			}
+			continue
+		}
+		if outcome, stop := o.budgetStop(); stop {
+			return outcome
+		}
 		o.phase(m.Number, len(s.Milestones), s.PlanRevision, "intent-check")
-		g := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
+		g, err := o.invoke(ctx, intentCheckPrompt(m), "PASS", "FAIL")
+		if err != nil {
+			if outcome, stop := o.handleOuterError(ctx, err); stop {
+				return outcome
+			}
+			continue
+		}
 		if g.Token == "PASS" {
 			*s = ApproveIntent(*s, m.Number)
 			if !o.saveState(*s) {
@@ -237,7 +289,7 @@ func (o *MilestoneOrchestrator) prepare(ctx context.Context, m Milestone, s *mod
 }
 
 // invoke runs one planning-tool prompt and parses an optional structured verdict.
-func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted ...string) GateVerdict {
+func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted ...string) (GateVerdict, error) {
 	var b bytes.Buffer
 	inv := models.Invocation{}
 	if o.cfg.PlanTool != nil {
@@ -246,36 +298,92 @@ func (o *MilestoneOrchestrator) invoke(ctx context.Context, p string, accepted .
 	if inv.Binary == "" {
 		inv = o.cfg.Tool.Invocation(p)
 	}
-	if e := o.runner.Run(ctx, inv, &b); e != nil {
-		return GateVerdict{}
+	if err := o.command(ctx, inv, &b); err != nil {
+		return GateVerdict{}, err
 	}
+	o.failures = 0
 	if len(accepted) == 0 {
-		return GateVerdict{Token: "PASS"}
+		return GateVerdict{Token: "PASS"}, nil
 	}
 	g, ok := ParseGateVerdict(b.String(), accepted...)
 	if !ok {
-		return GateVerdict{}
+		return GateVerdict{}, nil
 	}
-	return g
+	return g, nil
+}
+
+var errMilestoneBudgetExceeded = errors.New("milestone run budget exhausted")
+
+// command runs one outer command under the configured invocation timeout and
+// refuses to start it once the shared run budget has elapsed.
+func (o *MilestoneOrchestrator) command(ctx context.Context, inv models.Invocation, out io.Writer) error {
+	if !o.deadline.IsZero() && !o.clock.Now().Before(o.deadline) {
+		return errMilestoneBudgetExceeded
+	}
+	if o.cfg.MaxIterationDuration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.cfg.MaxIterationDuration)
+		defer cancel()
+	}
+	return o.runner.Run(ctx, inv, out)
+}
+
+// handleOuterError turns a failed outer command into a terminal outcome or a
+// retryable failure, matching the inner loop's failure-cap semantics.
+func (o *MilestoneOrchestrator) handleOuterError(ctx context.Context, err error) (models.Outcome, bool) {
+	if errors.Is(err, errMilestoneBudgetExceeded) {
+		return models.OutcomeBudgetExceeded, true
+	}
+	return o.recordInvocationFailure(ctx, err)
+}
+
+// recordInvocationFailure counts a failed outer invocation toward the
+// consecutive-failure cap so a hung or crashing planning tool cannot loop.
+func (o *MilestoneOrchestrator) recordInvocationFailure(ctx context.Context, err error) (models.Outcome, bool) {
+	if ctx.Err() != nil {
+		return models.OutcomeInterrupted, true
+	}
+	o.failures++
+	if o.failures >= o.cfg.MaxConsecutiveFailures {
+		fmt.Fprintf(o.terminal,
+			"determined: outer invocation failed %d consecutive times; stopping: %v\n",
+			o.failures, err)
+		return models.OutcomeDroidFailed, true
+	}
+	fmt.Fprintf(o.terminal,
+		"determined: outer invocation failed (%d of %d consecutive before aborting): %v; retrying\n",
+		o.failures, o.cfg.MaxConsecutiveFailures, err)
+	return models.OutcomeStopped, false
 }
 
 // replan asks the planning tool to revise the current and later milestones.
-func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) bool {
+func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument, s *models.MilestoneState, n int, reason string) models.Outcome {
 	if o.cfg.MaxPlanRevisions > 0 && s.PlanRevision-1 >= o.cfg.MaxPlanRevisions {
 		if err := o.files.Append("NOTES.md", "\nMilestone plan revision cap reached.\n"); err != nil {
 			fmt.Fprintf(o.terminal, "determined: %v\n", err)
 		}
-		return false
+		return models.OutcomeReplanLimit
+	}
+	if outcome, stop := o.budgetStop(); stop {
+		return outcome
 	}
 	o.phase(n, len(d.Milestones), s.PlanRevision, "replan")
-	o.invoke(ctx, replanPrompt(n, reason, s.PlanRevision+1))
+	for {
+		_, err := o.invoke(ctx, replanPrompt(n, reason, s.PlanRevision+1))
+		if err == nil {
+			break
+		}
+		if outcome, stop := o.handleOuterError(ctx, err); stop {
+			return outcome
+		}
+	}
 	content, e := o.files.Read(o.cfg.MilestonesFile)
 	if e != nil {
-		return false
+		return models.OutcomeReplanLimit
 	}
 	next, e := ParseMilestones(content)
 	if e != nil {
-		return false
+		return models.OutcomeReplanLimit
 	}
 	*s = Replan(*s, n)
 	fresh := NewMilestoneState(next)
@@ -293,7 +401,10 @@ func (o *MilestoneOrchestrator) replan(ctx context.Context, d *MilestoneDocument
 		s.Milestones[k] = status
 	}
 	*d = next
-	return o.saveState(*s)
+	if !o.saveState(*s) {
+		return models.OutcomeReplanLimit
+	}
+	return models.OutcomeStopped
 }
 
 // sameMilestones compares every execution-relevant milestone definition.
@@ -339,18 +450,23 @@ func (o *MilestoneOrchestrator) readDivergence() (string, error) {
 }
 
 // build runs the default Go verification commands through the injected runner.
-func (o *MilestoneOrchestrator) build(ctx context.Context) string {
+func (o *MilestoneOrchestrator) build(ctx context.Context) (string, error) {
 	if !o.files.Exists("go.mod") {
-		return "No automated check was run."
+		return "No automated check was run.", nil
 	}
 	var output bytes.Buffer
-	if err := o.runner.Run(ctx, models.Invocation{Binary: "go", Args: []string{"build", "./..."}}, &output); err != nil {
-		return output.String() + "\n" + err.Error()
+	for _, inv := range []models.Invocation{
+		{Binary: "go", Args: []string{"build", "./..."}},
+		{Binary: "go", Args: []string{"test", "./..."}},
+	} {
+		if err := o.command(ctx, inv, &output); err != nil {
+			if errors.Is(err, errMilestoneBudgetExceeded) {
+				return output.String(), err
+			}
+			return output.String() + "\n" + err.Error(), nil
+		}
 	}
-	if err := o.runner.Run(ctx, models.Invocation{Binary: "go", Args: []string{"test", "./..."}}, &output); err != nil {
-		return output.String() + "\n" + err.Error()
-	}
-	return output.String()
+	return output.String(), nil
 }
 
 // checkpoint commits a verified milestone through the injected runner.
@@ -358,16 +474,36 @@ func (o *MilestoneOrchestrator) checkpoint(ctx context.Context, n, revision int)
 	if !o.cfg.GitCheckpoint {
 		return
 	}
-	if err := o.runner.Run(ctx, models.Invocation{Binary: "git", Args: []string{"rev-parse", "--is-inside-work-tree"}}, io.Discard); err != nil {
+	if err := o.command(ctx, models.Invocation{Binary: "git", Args: []string{"rev-parse", "--is-inside-work-tree"}}, io.Discard); err != nil {
 		return
 	}
-	if err := o.runner.Run(ctx, models.Invocation{Binary: "git", Args: []string{"add", "-A"}}, io.Discard); err != nil {
+	if err := o.command(ctx, models.Invocation{Binary: "git", Args: []string{"add", "-A"}}, io.Discard); err != nil {
 		return
 	}
 	message := fmt.Sprintf("determined: milestone %d verified (revision %d)", n, revision)
-	if err := o.runner.Run(ctx, models.Invocation{Binary: "git", Args: []string{"commit", "--allow-empty", "-m", message}}, io.Discard); err != nil {
+	if err := o.command(ctx, models.Invocation{Binary: "git", Args: []string{"commit", "--allow-empty", "-m", message}}, io.Discard); err != nil {
+		if errors.Is(err, errMilestoneBudgetExceeded) {
+			return
+		}
 		fmt.Fprintf(o.terminal, "determined: milestone checkpoint failed: %v\n", err)
 	}
+}
+
+// runDeadline returns the single wall-clock instant the whole milestone run
+// must stop by, or the zero time when the budget is unlimited.
+func (o *MilestoneOrchestrator) runDeadline() time.Time {
+	if o.cfg.Budget <= 0 {
+		return time.Time{}
+	}
+	return o.clock.Now().Add(o.cfg.Budget)
+}
+
+// budgetStop reports whether the run-wide budget has elapsed.
+func (o *MilestoneOrchestrator) budgetStop() (models.Outcome, bool) {
+	if o.deadline.IsZero() || o.clock.Now().Before(o.deadline) {
+		return models.OutcomeStopped, false
+	}
+	return models.OutcomeBudgetExceeded, true
 }
 
 // saveState reports persistence failures and prevents unsafe continuation.
