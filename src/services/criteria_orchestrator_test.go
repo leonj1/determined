@@ -127,6 +127,97 @@ func TestUserCanCancelDiscardingTheSessionsTests(t *testing.T) {
 	}
 }
 
+func TestCancelPreservesIndependentEditToPreExistingCriteria(t *testing.T) {
+	fs := newFakeFileStore()
+	original := "# Acceptance Criteria\n\nEach BDD journey test below must exist as an automated test and pass.\n\n## Test 1\n\n```gherkin\nFeature: earlier session\n```\n\n"
+	edited := strings.Replace(original, "Feature: earlier session", "Feature: earlier session edited by hand", 1)
+	fs.Write("CRITERIA.md", original)
+	prompter := &fakePrompter{answers: []string{"new journey", "a", "another journey", "c"}}
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		if call == 2 {
+			// An independent process edits the pre-existing criteria while
+			// the session is still open, after the first draft was accepted.
+			fs.Write("CRITERIA.md", strings.Replace(
+				fs.data["CRITERIA.md"], "Feature: earlier session", "Feature: earlier session edited by hand", 1))
+		}
+		fs.Write("CRITERIA_DRAFT.md", fmt.Sprintf("Feature: journey %d\n", call))
+		return nil
+	}}
+	o := newCriteriaOrchestrator(runner, fs, prompter)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaCancelled || outcome.ExitCode() != 0 {
+		t.Fatalf("expected a cancelled session (exit 0), got %v (exit %d)", outcome, outcome.ExitCode())
+	}
+	if fs.data["CRITERIA.md"] != edited {
+		t.Fatalf("expected the independent edit preserved with only the session's test removed, want:\n%s\ngot:\n%s",
+			edited, fs.data["CRITERIA.md"])
+	}
+	if strings.Contains(fs.data["CRITERIA.md"], "Feature: journey 1") {
+		t.Fatalf("expected the session's accepted test removed, got:\n%s", fs.data["CRITERIA.md"])
+	}
+}
+
+func TestCancelReportsConflictAndPreservesChangedCriteria(t *testing.T) {
+	fs := newFakeFileStore()
+	original := "# Acceptance Criteria\n\nEach BDD journey test below must exist as an automated test and pass.\n\n## Test 1\n\n```gherkin\nFeature: earlier session\n```\n\n"
+	fs.Write("CRITERIA.md", original)
+	prompter := &fakePrompter{answers: []string{"new journey", "a", "another journey", "c"}}
+	conflicted := ""
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		if call == 2 {
+			// The session's own entry was edited, so cancel can no longer
+			// identify and remove only the entries this session appended.
+			fs.Write("CRITERIA.md", fs.data["CRITERIA.md"]+"hand edit to the session's test\n")
+			conflicted = fs.data["CRITERIA.md"]
+		}
+		fs.Write("CRITERIA_DRAFT.md", fmt.Sprintf("Feature: journey %d\n", call))
+		return nil
+	}}
+	var terminal strings.Builder
+	o := services.NewCriteriaOrchestrator(
+		runner, fs, prompter, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, criteriaConfig(0))
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaCancelled {
+		t.Fatalf("expected a cancelled session, got %v", outcome)
+	}
+	if fs.data["CRITERIA.md"] != conflicted {
+		t.Fatalf("expected the changed file preserved on conflict, want:\n%s\ngot:\n%s",
+			conflicted, fs.data["CRITERIA.md"])
+	}
+	if !strings.Contains(terminal.String(), "conflict") {
+		t.Fatalf("expected the conflict reported on the terminal, got:\n%s", terminal.String())
+	}
+}
+
+func TestCancelWithoutAcceptedTestsPreservesIndependentEdit(t *testing.T) {
+	fs := newFakeFileStore()
+	original := "# Acceptance Criteria\n\n## Test 1\n\n```gherkin\nFeature: earlier session\n```\n\n"
+	edited := strings.Replace(original, "Feature: earlier session", "Feature: earlier session edited by hand", 1)
+	fs.Write("CRITERIA.md", original)
+	prompter := &fakePrompter{answers: []string{"new journey", "c"}}
+	runner := &fakeRunner{script: func(call int, _ io.Writer) error {
+		// The independent edit lands before any session test is accepted.
+		fs.Write("CRITERIA.md", strings.Replace(
+			fs.data["CRITERIA.md"], "Feature: earlier session", "Feature: earlier session edited by hand", 1))
+		fs.Write("CRITERIA_DRAFT.md", fmt.Sprintf("Feature: journey %d\n", call))
+		return nil
+	}}
+	o := newCriteriaOrchestrator(runner, fs, prompter)
+
+	outcome := o.Run(context.Background())
+
+	if outcome != models.OutcomeCriteriaCancelled {
+		t.Fatalf("expected a cancelled session, got %v", outcome)
+	}
+	if fs.data["CRITERIA.md"] != edited {
+		t.Fatalf("expected the independent edit preserved, want:\n%s\ngot:\n%s", edited, fs.data["CRITERIA.md"])
+	}
+}
+
 func TestCancelWithoutPriorCriteriaRemovesTheFile(t *testing.T) {
 	fs := newFakeFileStore()
 	prompter := &fakePrompter{answers: []string{"a journey", "a", "another journey", "c"}}
