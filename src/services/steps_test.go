@@ -247,3 +247,74 @@ func TestAllStepsComplete(t *testing.T) {
 		})
 	}
 }
+
+func TestParseStepsIgnoresStandaloneFencedChecklistExample(t *testing.T) {
+	in := "Example checklist:\n\n" +
+		"```markdown\n" +
+		"- [ ] Sample only\n" +
+		"```\n\n" +
+		"- [ ] Show invoice totals\n"
+	want := []services.Step{{Text: "Show invoice totals", Completed: false}}
+	if got := services.ParseSteps(in); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ParseSteps(%q) = %#v, want %#v", in, got, want)
+	}
+}
+
+func TestParseStepsIgnoresStandaloneFencesBetweenSteps(t *testing.T) {
+	in := "- [ ] First real step\n\n" +
+		"```markdown\n" +
+		"- [ ] Example between steps\n" +
+		"```\n\n" +
+		"- [ ] Second real step\n"
+	want := []services.Step{
+		{Text: "First real step"},
+		{Text: "Second real step"},
+	}
+	if got := services.ParseSteps(in); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ParseSteps(%q) = %#v, want %#v", in, got, want)
+	}
+}
+
+func TestSkipStepIgnoresStandaloneFencedChecklistExample(t *testing.T) {
+	in := "Example checklist:\n\n" +
+		"```markdown\n" +
+		"- [ ] Sample only\n" +
+		"```\n\n" +
+		"- [ ] Show invoice totals\n"
+	want := "Example checklist:\n\n" +
+		"```markdown\n" +
+		"- [ ] Sample only\n" +
+		"```\n\n" +
+		"- [x] Show invoice totals\n"
+	got, ok := services.SkipStep(in, 0)
+	if !ok {
+		t.Fatalf("SkipStep(%q, 0) reported no unchecked step", in)
+	}
+	if got != want {
+		t.Fatalf("SkipStep(%q, 0) = %q, want %q", in, got, want)
+	}
+	steps := services.ParseSteps(got)
+	if len(steps) != 1 || steps[0].Text != "Show invoice totals" || !steps[0].Completed {
+		t.Fatalf("parsed steps after skip = %#v, want the real step checked", steps)
+	}
+}
+
+func TestSkipStepSkipsStandaloneFenceBetweenSteps(t *testing.T) {
+	in := "- [ ] First real step\n\n" +
+		"```markdown\n" +
+		"- [ ] Example between steps\n" +
+		"```\n\n" +
+		"- [ ] Second real step\n"
+	want := "- [ ] First real step\n\n" +
+		"```markdown\n" +
+		"- [ ] Example between steps\n" +
+		"```\n\n" +
+		"- [x] Second real step\n"
+	got, ok := services.SkipStep(in, 1)
+	if !ok {
+		t.Fatalf("SkipStep(%q, 1) reported no unchecked step", in)
+	}
+	if got != want {
+		t.Fatalf("SkipStep(%q, 1) = %q, want %q", in, got, want)
+	}
+}

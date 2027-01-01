@@ -35,9 +35,23 @@ func ParseSteps(content string) []Step {
 	var steps []Step
 	var cur *Step
 	inFence := false
+	skippingFence := false
 	fenceIndent := ""
 	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if skippingFence {
+			if strings.HasPrefix(trimmed, "```") {
+				skippingFence = false
+			}
+			continue
+		}
 		if !inFence {
+			// A fence outside any step is an example or unrelated code block:
+			// ignore the whole block, including checkbox-looking lines in it.
+			if cur == nil && strings.HasPrefix(trimmed, "```") {
+				skippingFence = true
+				continue
+			}
 			if step, ok := checkboxItem(line); ok {
 				steps = append(steps, step)
 				cur = &steps[len(steps)-1]
@@ -47,7 +61,6 @@ func ParseSteps(content string) []Step {
 		if cur == nil {
 			continue
 		}
-		trimmed := strings.TrimSpace(line)
 		switch {
 		case inFence:
 			// Inside a fenced code block every line — blank, unindented, or
@@ -121,8 +134,22 @@ func SkipStep(content string, index int) (string, bool) {
 	count := -1
 	inFence := false
 	inItem := false
+	skippingFence := false
 	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if skippingFence {
+			if strings.HasPrefix(trimmed, "```") {
+				skippingFence = false
+			}
+			continue
+		}
 		if !inFence {
+			// Mirror ParseSteps: a fence outside any step is not a checklist
+			// and its checkbox-looking lines must not be counted.
+			if !inItem && strings.HasPrefix(trimmed, "```") {
+				skippingFence = true
+				continue
+			}
 			if step, ok := checkboxItem(line); ok {
 				count++
 				inItem = true
@@ -139,7 +166,6 @@ func SkipStep(content string, index int) (string, bool) {
 		if !inItem {
 			continue
 		}
-		trimmed := strings.TrimSpace(line)
 		switch {
 		case inFence:
 			if strings.HasPrefix(trimmed, "```") {
