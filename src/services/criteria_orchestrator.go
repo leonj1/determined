@@ -140,6 +140,10 @@ func (o *CriteriaOrchestrator) draftAndReview(
 		if !ok {
 			return models.OutcomeCriteriaStalled, true
 		}
+		if err := validateGherkinDraft(draft); err != nil {
+			fmt.Fprintf(o.terminal, "determined: invalid Gherkin draft in %s: %v\n", o.cfg.DraftFile, err)
+			return models.OutcomeCriteriaStalled, true
+		}
 		fmt.Fprintf(o.terminal, "\nProposed BDD test:\n\n%s\n", strings.TrimSpace(draft))
 		action, interrupted := o.reviewAction(ctx)
 		if interrupted {
@@ -230,6 +234,63 @@ func (o *CriteriaOrchestrator) readDraft() (string, bool) {
 		return "", false
 	}
 	return draft, true
+}
+
+// validateGherkinDraft rejects prose or incomplete Gherkin before it can be
+// presented as a required acceptance test. A usable draft is raw Gherkin with
+// a Feature and Given, When, and Then steps.
+func validateGherkinDraft(draft string) error {
+	var hasFeature, hasGiven, hasWhen, hasThen bool
+	for _, raw := range strings.Split(draft, "\n") {
+		line := strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
+		if strings.HasPrefix(line, "```") {
+			return fmt.Errorf("markdown code fences are not allowed; write raw Gherkin")
+		}
+		switch {
+		case isFeatureLine(line):
+			hasFeature = true
+		case isStepLine(line, "Given"):
+			hasGiven = true
+		case isStepLine(line, "When"):
+			hasWhen = true
+		case isStepLine(line, "Then"):
+			hasThen = true
+		}
+	}
+	if !hasFeature {
+		return fmt.Errorf("missing a Feature line; expected a Gherkin Feature with Given, When, and Then steps")
+	}
+	missing := []string{}
+	for _, step := range []struct {
+		keyword string
+		found   bool
+	}{{"Given", hasGiven}, {"When", hasWhen}, {"Then", hasThen}} {
+		if !step.found {
+			missing = append(missing, step.keyword)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing %s step(s); a Gherkin Feature needs Given, When, and Then", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func isFeatureLine(line string) bool {
+	if !strings.HasPrefix(line, "Feature:") {
+		return false
+	}
+	return strings.TrimSpace(strings.TrimPrefix(line, "Feature:")) != ""
+}
+
+func isStepLine(line, keyword string) bool {
+	if !strings.HasPrefix(line, keyword) {
+		return false
+	}
+	rest := line[len(keyword):]
+	if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+		return false
+	}
+	return strings.TrimSpace(rest) != ""
 }
 
 // acceptDraft appends the draft to the criteria file immediately, so accepted
