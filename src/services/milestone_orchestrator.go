@@ -46,6 +46,14 @@ func InnerConfig(cfg models.Config) models.Config { return innerConfig(cfg) }
 
 // Run processes milestones in order until all verify or a bounded guard stops.
 func (o *MilestoneOrchestrator) Run(ctx context.Context) models.Outcome {
+	outcome := o.run(ctx)
+	o.reportExecutionFinish(outcome)
+	return outcome
+}
+
+// run is the outer milestone loop, separated so Run can publish the final
+// outcome after every gate and verification has settled.
+func (o *MilestoneOrchestrator) run(ctx context.Context) models.Outcome {
 	doc, state, outcome, ok := o.load()
 	if !ok {
 		return outcome
@@ -61,6 +69,21 @@ func (o *MilestoneOrchestrator) Run(ctx context.Context) models.Outcome {
 		return models.OutcomeDroidFailed
 	}
 	return models.OutcomeStopped
+}
+
+// reportExecutionFinish publishes the outer loop's final execution outcome.
+// The inner step loop reports each milestone execution, but only the outer
+// loop knows whether milestone verification passed, so its completion and
+// failure reason must be the final status the page observes.
+func (o *MilestoneOrchestrator) reportExecutionFinish(outcome models.Outcome) {
+	if o.status == nil {
+		return
+	}
+	if outcome != models.OutcomeStopped {
+		reason, advice := execStopReasonAdvice(outcome, o.cfg)
+		o.status.SetExecStopReason(reason, advice)
+	}
+	o.status.FinishExecution(outcome == models.OutcomeStopped)
 }
 
 // runCurrent applies every gate and transition for the next unfinished milestone.

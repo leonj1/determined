@@ -1395,6 +1395,15 @@ func execStopReasonAdvice(outcome models.Outcome, cfg models.Config) (string, st
 	case models.OutcomeMissingFiles:
 		return "Execution started without the required PLAN.md / STEPS.md protocol files.",
 			"Run `determined --plan \"<goal>\"` to produce them, then start execution again."
+	case models.OutcomeReplanLimit:
+		return "The milestone plan revision cap reached before verification could pass, so execution stopped with the milestone still unverified.",
+			"Read NOTES.md and FIXES.md for the verifier's objections, raise --max-plan-revisions or adjust MILESTONES.md and STEPS.md, then click Implement (or rerun determined) to retry."
+	case models.OutcomeIntentLimit:
+		return "A milestone intent check exceeded its retry cap, so execution stopped before the milestone could run.",
+			"Read FIXES.md for the intent check's objections, adjust MILESTONES.md or STEPS.md, then click Implement (or rerun determined) to retry."
+	case models.OutcomeDiverged:
+		return "The worker reported that the milestone plan diverged from its goal, so execution stopped before verification.",
+			"Read DIVERGENCE.md for the worker's explanation, revise MILESTONES.md or STEPS.md, then click Implement (or rerun determined) to retry."
 	}
 	return "The run ended without completing the plan.",
 		"Check the terminal output and the iteration logs, then click Implement (or rerun determined) to retry."

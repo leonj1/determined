@@ -541,6 +541,26 @@ test("log fetches wait for a render frame before requesting the next batch", asy
   assert.equal(order, "fetch,append-1,paint,fetch,append-2,paint");
 });
 
+test("a milestone verification stop renders failed and restores Implement", () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    render({
+      git: {}, tool: {}, phase: "succeeded", goal: "Goal", plan: "Plan", tests: "Tests",
+      taskSteps: [{ text: "Build", completed: true }], log: [], steps: [], pendingAnnotations: [],
+      execLog: [], execPhase: "failed", execStartedAt: "2026-07-25T10:00:00Z",
+      execEndedAt: "2026-07-25T10:05:00Z",
+      execStopReason: "The milestone plan revision cap reached before verification could pass.",
+      execAdvice: "Click Implement to retry.",
+      explainPhase: "", quizPhase: "", implementOffered: true,
+    });
+  `);
+  const state = browser.registry.get("exec-state").textContent;
+  assert.ok(state.includes("Execution stopped without completing the plan"), state);
+  assert.ok(!state.includes("Execution completed"), state);
+  assert.ok(browser.registry.get("exec-stuck-reason").textContent.includes("revision cap"));
+  assert.equal(browser.registry.get("implement").classList.contains("on"), true);
+});
+
 test("failed execution restores Implement without allowing successful or running retries", () => {
   const browser = createPageEnvironment();
   const visible = (execPhase) => browser.run(`
