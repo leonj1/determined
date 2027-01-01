@@ -52,3 +52,71 @@ func TestCompletionAuditsThenRunsSelectedSpecialistOnce(t *testing.T) {
 		t.Fatalf("unselected specialist ran: %s", joined)
 	}
 }
+
+func TestMalformedWholePlanAuditResponsesReachConsecutiveFailureLimit(t *testing.T) {
+	cfg := config(0)
+	cfg.MaxConsecutiveFailures = 3
+	cfg.MaxStalledIterations = 0
+	cfg.SpecializedReviews = false
+	cfg.GitCheckpoint = false
+	fs := plannedFileStore("- [x] 1. Done already.\n  Done when: nothing remains.\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var terminal strings.Builder
+	runner := &fakeRunner{script: func(call int, out io.Writer) error {
+		if call == 6 {
+			cancel() // bound the pre-fix loop that never reaches the cap
+		}
+		io.WriteString(out, "Unable to supply a verdict.\n")
+		return nil
+	}}
+	o := services.NewOrchestrator(runner, fs, &fakeClock{now: time.Now()}, &fakeLogSink{}, &terminal, cfg)
+
+	outcome := o.Run(ctx)
+
+	if outcome != models.OutcomeDroidFailed {
+		t.Fatalf("outcome = %v, want OutcomeDroidFailed after the configured failure cap", outcome)
+	}
+	if runner.calls != cfg.MaxConsecutiveFailures {
+		t.Fatalf("audit calls = %d, want exactly %d", runner.calls, cfg.MaxConsecutiveFailures)
+	}
+	if !strings.Contains(terminal.String(), "failed 3 consecutive times") {
+		t.Fatalf("expected the failure cap to be reported, got:\n%s", terminal.String())
+	}
+}
+
+func TestValidAuditVerdictResetsMalformedAuditFailures(t *testing.T) {
+	cfg := config(0)
+	cfg.MaxConsecutiveFailures = 3
+	cfg.MaxStalledIterations = 0
+	cfg.SpecializedReviews = false
+	cfg.GitCheckpoint = false
+	cfg.RemediationBudget = 10
+	const steps = "- [x] 1. Done already.\n  Done when: nothing remains.\n"
+	fs := plannedFileStore(steps)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runner := &fakeRunner{script: func(call int, out io.Writer) error {
+		switch call {
+		case 1, 2, 5, 6, 7:
+			io.WriteString(out, "Unable to supply a verdict.\n")
+		case 3:
+			io.WriteString(out, "VERDICT: GAP\nSTEP: 1\nRATIONALE: redo the complete step.\n")
+		case 4:
+			fs.Write("STEPS.md", steps)
+		case 10:
+			cancel() // bound the pre-fix loop that never reaches the cap
+		}
+		return nil
+	}}
+	o := services.NewOrchestrator(runner, fs, &fakeClock{now: time.Now()}, &fakeLogSink{}, io.Discard, cfg)
+
+	outcome := o.Run(ctx)
+
+	if outcome != models.OutcomeDroidFailed {
+		t.Fatalf("outcome = %v, want OutcomeDroidFailed once three failures follow the valid verdict", outcome)
+	}
+	if runner.calls != 7 {
+		t.Fatalf("calls = %d, want 7 (two malformed, valid GAP, work, three malformed)", runner.calls)
+	}
+}

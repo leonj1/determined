@@ -748,11 +748,24 @@ func (o *Orchestrator) noteSkippedStep(n int) {
 
 // invoke runs one tool invocation with the given prompt, teeing its output to
 // the terminal and a fresh per-iteration log. It reports whether the loop
-// should stop.
+// should stop. A successful invocation clears the consecutive-failure count.
 func (o *Orchestrator) invoke(
 	ctx context.Context,
 	prompt string,
 	progress progressMessage,
+) invocationResult {
+	return o.invokeWithSuccessReset(ctx, prompt, progress, true)
+}
+
+// invokeWithSuccessReset runs one tool invocation. Review gates whose output
+// must be validated pass resetOnSuccess=false and clear o.failures only after
+// the response proves valid, so malformed responses remain consecutive
+// failures until the configured cap is reached.
+func (o *Orchestrator) invokeWithSuccessReset(
+	ctx context.Context,
+	prompt string,
+	progress progressMessage,
+	resetOnSuccess bool,
 ) invocationResult {
 	o.iteration++
 	log, err := o.logs.OpenIteration(o.iteration)
@@ -795,7 +808,9 @@ func (o *Orchestrator) invoke(
 	} else {
 		o.settleEntry(entry, models.EntryStateOK)
 	}
-	o.failures = 0
+	if resetOnSuccess {
+		o.failures = 0
+	}
 	return invocationResult{outcome: models.OutcomeStopped, succeeded: true, entry: entry, output: captured.String()}
 }
 
