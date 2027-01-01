@@ -68,10 +68,11 @@ type AnnotationSink interface {
 	SubmitAnnotation(models.Annotation)
 }
 
-// ImplementSink receives the page's request to execute the completed plan. The
-// real implementation is services.PlanStatusService.
+// ImplementSink receives the page's request to execute the completed plan,
+// reporting whether the session accepted it. The real implementation is
+// services.PlanStatusService.
 type ImplementSink interface {
-	RequestImplement()
+	RequestImplement() bool
 }
 
 // TaskControlSink receives the page's Skip and Stop commands for the active
@@ -83,9 +84,10 @@ type TaskControlSink interface {
 }
 
 // ExplainRequester receives the page's request to generate the post-execution
-// explanation and quiz. The real implementation is services.PlanStatusService.
+// explanation and quiz, reporting whether the session accepted it. The real
+// implementation is services.PlanStatusService.
 type ExplainRequester interface {
-	RequestExplain()
+	RequestExplain() bool
 }
 
 // StallChoiceSink receives the page's tiebreak verdict for a stalled execute
@@ -493,7 +495,8 @@ func (s *PlanStatusServer) serveAnnotate(w http.ResponseWriter, r *http.Request)
 }
 
 // serveImplement accepts the page's request to execute the completed plan and
-// queues it on the sink; the sink ignores requests the session cannot honour.
+// queues it on the sink, answering 409 when the session cannot honour it — the
+// page's snapshot may predate the current planning or execution state.
 func (s *PlanStatusServer) serveImplement(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -502,7 +505,14 @@ func (s *PlanStatusServer) serveImplement(w http.ResponseWriter, r *http.Request
 	if !s.authorized(w, r) {
 		return
 	}
-	s.implement.RequestImplement()
+	if s.implement == nil {
+		http.Error(w, "implement unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !s.implement.RequestImplement() {
+		http.Error(w, "session cannot start implementation", http.StatusConflict)
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -593,7 +603,10 @@ func (s *PlanStatusServer) serveExplainStart(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "explain unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	s.explain.RequestExplain()
+	if !s.explain.RequestExplain() {
+		http.Error(w, "session cannot start explanation", http.StatusConflict)
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
 }
 

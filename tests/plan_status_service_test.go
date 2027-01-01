@@ -382,6 +382,56 @@ func TestPlanStatusServiceImplementRequestIgnoredUntilOfferedAndSucceeded(t *tes
 	}
 }
 
+func TestPlanStatusServiceImplementRequestReportsWhetherAccepted(t *testing.T) {
+	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
+	if service.RequestImplement() {
+		t.Error("implement request accepted before implementation was offered")
+	}
+	service.Start()
+	service.Finish(true)
+	if service.RequestImplement() {
+		t.Error("implement request accepted before OfferImplement")
+	}
+	service.OfferImplement()
+	if !service.RequestImplement() {
+		t.Fatal("implement request rejected in a ready session")
+	}
+	if service.RequestImplement() {
+		t.Error("duplicate implement request accepted while execution was requested")
+	}
+}
+
+func TestPlanStatusServiceExplainRequestReportsWhetherAccepted(t *testing.T) {
+	service := newTestPlanStatusService(newSteppingClock(planStart()), models.GitContext{}, models.ToolIdentity{})
+	if service.RequestExplain() {
+		t.Error("explain request accepted before execution finished")
+	}
+	service.Start()
+	service.Finish(true)
+	service.StartExecution()
+	if service.RequestExplain() {
+		t.Error("explain request accepted while execution was running")
+	}
+	service.FinishExecution(true)
+	if !service.RequestExplain() {
+		t.Fatal("explain request rejected after successful execution")
+	}
+	if phase := service.Snapshot().ExplainPhase; phase != models.ExplainPhaseRunning {
+		t.Fatalf("explainPhase = %q, want running", phase)
+	}
+	if service.RequestExplain() {
+		t.Error("explain request accepted while explanation was running")
+	}
+	service.FinishExplanation(false)
+	if !service.RequestExplain() {
+		t.Fatal("explain request rejected after a failed explanation")
+	}
+	service.FinishExplanation(true)
+	if service.RequestExplain() {
+		t.Error("explain request accepted after explanation succeeded")
+	}
+}
+
 func TestPlanStatusServiceExecutionLifecycleRecordsPhaseAndTiming(t *testing.T) {
 	clock := newSteppingClock(planStart())
 	service := implementReadyService(clock)

@@ -427,10 +427,11 @@ func (s *PlanStatusService) OfferImplement() {
 }
 
 // RequestImplement queues one execution request from the page's Implement
-// button. Requests are ignored unless implementation was offered, planning
-// succeeded, and execution is either unstarted or failed, so repeated clicks
-// start at most one run while successful execution remains final.
-func (s *PlanStatusService) RequestImplement() {
+// button, reporting whether the session accepted it. Requests are rejected
+// unless implementation was offered, planning succeeded, and execution is
+// either unstarted or failed, so repeated clicks start at most one run while
+// successful execution remains final.
+func (s *PlanStatusService) RequestImplement() bool {
 	requested := false
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
 		if !st.ImplementOffered || st.Phase != models.PlanPhaseSucceeded || !execRetryable(st.ExecPhase) {
@@ -441,12 +442,13 @@ func (s *PlanStatusService) RequestImplement() {
 		return st
 	})
 	if !requested {
-		return
+		return false
 	}
 	select {
 	case s.implement <- struct{}{}:
 	default: // already signalled
 	}
+	return true
 }
 
 // execRetryable reports whether the page may request a new execute run.
@@ -460,12 +462,12 @@ func (s *PlanStatusService) ImplementSignal() <-chan struct{} {
 	return s.implement
 }
 
-// RequestExplain queues one explanation-generation request from the page.
-// Requests are ignored unless execution has finished (succeeded or failed)
-// and the explanation has not already been generated, so repeated clicks
-// start at most one generation while a running or completed explanation
-// blocks further requests.
-func (s *PlanStatusService) RequestExplain() {
+// RequestExplain queues one explanation-generation request from the page,
+// reporting whether the session accepted it. Requests are rejected unless
+// execution has finished (succeeded or failed) and the explanation has not
+// already been generated, so repeated clicks start at most one generation
+// while a running or completed explanation blocks further requests.
+func (s *PlanStatusService) RequestExplain() bool {
 	requested := false
 	s.update(func(st models.PlanSessionStatus) models.PlanSessionStatus {
 		if !explainRequestable(st) {
@@ -476,12 +478,13 @@ func (s *PlanStatusService) RequestExplain() {
 		return st
 	})
 	if !requested {
-		return
+		return false
 	}
 	select {
 	case s.explain <- struct{}{}:
 	default: // already signalled
 	}
+	return true
 }
 
 // explainRequestable reports whether the page may request explanation
