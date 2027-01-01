@@ -520,6 +520,74 @@ test("resuming the tail clears scrollback and refetches the newest window", asyn
   assert.equal(browser.run(`document.getElementById("log-jump").hidden`), true);
 });
 
+test("a delayed scrollback response cannot switch the viewer out of Live mode", async () => {
+  const browser = createPageEnvironment();
+  browser.run(`
+    globalThis.fetchCalls = [];
+    globalThis.pending = {};
+    fetch = (url, options) => {
+      fetchCalls.push({ url, options });
+      if (url === "/logs?before=11") {
+        return new Promise((resolve) => { pending.before = resolve; });
+      }
+      if (url === "/logs?since=10") {
+        return new Promise((resolve) => { pending.live = resolve; });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ lines: [], nextSeq: 0, latestSeq: 0 }) });
+    };
+    syncLogHeaders("exec", [{ at: "2026-07-24T10:00:00Z", message: "executing", state: "running" }]);
+    appendTailBatch({
+      lines: Array.from({ length: 20 }, (_v, i) =>
+        ({ seq: i + 11, stream: "exec", entry: 0, text: "line " + (i + 11) }))
+    });
+    logLatest = 30;
+    globalThis.historyRequest = fetchOlderLogs();
+    document.getElementById("log-jump").listeners.click();
+  `);
+
+  assert.equal(
+    browser.run(`fetchCalls.map((call) => call.url).join(",")`),
+    "/logs?before=11,/logs?since=10",
+  );
+  if (browser.run(`typeof AbortController !== "undefined"`)) {
+    assert.equal(
+      browser.run(`fetchCalls[0].options && fetchCalls[0].options.signal && fetchCalls[0].options.signal.aborted`),
+      true,
+    );
+  }
+
+  browser.run(`
+    pending.live({ ok: true, json: async () => ({
+      lines: [{ seq: 30, stream: "exec", entry: 0, text: "live 30" }],
+      nextSeq: 30, latestSeq: 30
+    }) });
+  `);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(browser.run(`logTailing`), true);
+  assert.equal(browser.run(`logWindow.length`), 1);
+  assert.equal(browser.run(`logWindow[0].seq`), 30);
+
+  browser.run(`
+    pending.before({ ok: true, json: async () => ({
+      lines: [
+        { seq: 9, stream: "exec", entry: 0, text: "old 9" },
+        { seq: 10, stream: "exec", entry: 0, text: "old 10" }
+      ],
+      nextSeq: 10, latestSeq: 30
+    }) });
+  `);
+  await browser.run(`historyRequest`);
+
+  assert.equal(browser.run(`logTailing`), true);
+  assert.equal(browser.run(`logWindow.length`), 1);
+  assert.equal(browser.run(`logWindow[0].seq`), 30);
+  assert.equal(browser.run(`document.getElementById("log-jump").hidden`), true);
+  assert.equal(
+    browser.run(`logViews.exec.bodies[0].children.map((child) => child.textContent).join("|")`),
+    "live 30",
+  );
+});
+
 test("log fetches wait for a render frame before requesting the next batch", async () => {
   const browser = createPageEnvironment();
   const order = await browser.run(`

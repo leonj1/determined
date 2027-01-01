@@ -1557,6 +1557,8 @@
   let logFetchRunning = false;
   let logFetchPending = false;
   let logBackFetchRunning = false;
+  let logBackFetchToken = 0;
+  let logBackFetchController = null;
 
   function logView(stream, listId, panelId) {
     return { stream, list: el(listId), panel: el(panelId), articles: [], bodies: [] };
@@ -2070,15 +2072,34 @@
     const oldest = oldestWindowSeq();
     if (logBackFetchRunning || oldest <= 1) return;
     logBackFetchRunning = true;
+    const token = ++logBackFetchToken;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    logBackFetchController = controller;
     try {
-      const response = await fetch("/logs?before=" + oldest);
+      const response = await fetch("/logs?before=" + oldest,
+        controller ? { signal: controller.signal } : undefined);
       if (!response.ok) return;
       const batch = await response.json();
+      // Resuming Live cancels the request and advances the token; a response
+      // that still arrives must never re-enter scrollback mode.
+      if (token !== logBackFetchToken || logTailing) return;
       if (!(batch.lines || []).length) return;
       prependScrollbackBatch(batch);
     } catch (_error) {
     } finally {
-      logBackFetchRunning = false;
+      if (token === logBackFetchToken) {
+        logBackFetchController = null;
+        logBackFetchRunning = false;
+      }
+    }
+  }
+
+  function cancelOlderLogFetch() {
+    logBackFetchToken++;
+    logBackFetchRunning = false;
+    if (logBackFetchController) {
+      logBackFetchController.abort();
+      logBackFetchController = null;
     }
   }
 
@@ -2111,6 +2132,7 @@
   }
 
   function resumeLogTail() {
+    cancelOlderLogFetch();
     logTailing = true;
     logAtBottom = true;
     logWindow = [];
